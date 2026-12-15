@@ -32,6 +32,22 @@ puts result["verdict"], result["suggestion"] # risky, ada@gmail.com
 
 `verdict` is `valid`, `risky` or `invalid`. Pass `mailbox_check: true` to also confirm the mailbox exists ($0.01 per answer marked `billed`), and use `tx.validate_batch([...])` for up to 100 addresses at once. See https://docs.groundmail.dev/validation?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks
 
+## Find sent emails
+
+List sent emails, newest first, filtered by recipient, status, tag or date. Filters combine, and `next_cursor` pages through the matches:
+
+```ruby
+page = tx.emails.list(
+  to: "jane@acme.com",
+  status: "bounced",
+  tag: ["order_id:ord_123", "plan"],
+  created_after: Time.utc(2026, 12, 1)
+)
+page["emails"].each { |email| puts email["id"], email["status"] }
+```
+
+Dates take an ISO 8601 String, a Date, or a Time. `test:`, `stream:`, `tenant:`, `limit:` and `cursor:` work too. See https://docs.groundmail.dev/emails?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks#filter-the-list
+
 ## Rails Action Mailer
 
 The gem registers a `:groundmail` delivery method when Rails is loaded:

@@ -11,13 +11,43 @@ final class EmailsResource
     }
 
     /**
+     * Lists sent emails, newest first. Filters combine with AND. `$tag` is
+     * `name:value` or `name`, or a list of them (an email must have all).
+     * `$createdAfter` (inclusive) and `$createdBefore` (exclusive) are ISO 8601:
+     * a date (`2026-12-01`, midnight UTC) or a date-time with `Z` or an offset.
+     *
+     * @param string|list<string>|null $tag
+     *
      * @return array<string, mixed>
      */
-    public function list(?int $limit = null, ?string $cursor = null): array
-    {
+    public function list(
+        ?int $limit = null,
+        ?string $cursor = null,
+        ?string $to = null,
+        ?string $status = null,
+        string|array|null $tag = null,
+        ?string $createdAfter = null,
+        ?string $createdBefore = null,
+        ?bool $test = null,
+        ?string $stream = null,
+        ?string $tenant = null,
+    ): array {
+        $tags = array_values(array_filter(
+            is_array($tag) ? $tag : [$tag],
+            static fn ($value) => $value !== null && $value !== '',
+        ));
+
         return $this->http->request('GET', '/emails'.$this->http->query([
             'limit' => $limit,
             'cursor' => $cursor,
+            'test' => $test,
+            'tenant' => $tenant,
+            'stream' => $stream,
+            'status' => $status,
+            'to' => $to,
+            'tag' => $tags === [] ? null : $tags,
+            'created_after' => $createdAfter,
+            'created_before' => $createdBefore,
         ]));
     }
 

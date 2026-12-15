@@ -8,13 +8,15 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"strconv"
 	"strings"
+	"time"
 )
 
 const DefaultAPIBaseURL = "https://api.groundmail.dev"
 
 // Version is this SDK's release. Go tags follow the Python package's version.
-const Version = "0.10.0"
+const Version = "0.11.0"
 
 // userAgent tells our SDK from a plain HTTP call.
 var userAgent = "groundmail-go/" + Version + " go/" + strings.TrimPrefix(runtime.Version(), "go")
@@ -148,11 +150,27 @@ func validateBody(opts *ValidateOptions) map[string]any {
 func queryString(params map[string]any) string {
 	values := url.Values{}
 	for key, value := range params {
-		if value == nil {
+		// A nil *int or *bool is a non-nil interface, and fmt.Sprint of a pointer
+		// prints its address, so pointers are dereferenced here.
+		switch v := value.(type) {
+		case nil:
 			continue
+		case *int:
+			if v != nil {
+				values.Set(key, strconv.Itoa(*v))
+			}
+		case *bool:
+			if v != nil {
+				values.Set(key, strconv.FormatBool(*v))
+			}
+		default:
+			values.Set(key, fmt.Sprint(v))
 		}
-		values.Set(key, fmt.Sprint(value))
 	}
+	return encodeQuery(values)
+}
+
+func encodeQuery(values url.Values) string {
 	encoded := values.Encode()
 	if encoded == "" {
 		return ""
@@ -163,8 +181,64 @@ func queryString(params map[string]any) string {
 type EmailsService struct{ client *Client }
 
 func (s EmailsService) List(limit *int, cursor string) (map[string]any, error) {
-	params := map[string]any{"limit": limit, "cursor": nilString(cursor)}
-	return s.client.Request(http.MethodGet, "/emails"+queryString(params), nil, nil)
+	return s.ListWithOptions(EmailListOptions{Limit: limit, Cursor: cursor})
+}
+
+// EmailListOptions filters EmailsService.ListWithOptions. Every filter combines
+// with the others (AND); a zero value leaves that filter out.
+type EmailListOptions struct {
+	// Limit is 1–100 (default 25).
+	Limit *int
+	// Cursor is the previous page's "next_cursor". Pass the same filters with it.
+	Cursor string
+	// To matches emails with this bare address among their to recipients.
+	To string
+	// Status matches the email's current status, such as "bounced".
+	Status string
+	// Tags are "name:value" or "name" (any value); an email must have all of them.
+	Tags []string
+	// CreatedAfter is inclusive and CreatedBefore exclusive.
+	CreatedAfter  *time.Time
+	CreatedBefore *time.Time
+	// Test lists only test emails (true) or only live ones (false).
+	Test   *bool
+	Stream string
+	Tenant string
+}
+
+// ListWithOptions lists sent emails, newest first, filtered by opts. Times are
+// sent as RFC 3339 in UTC.
+func (s EmailsService) ListWithOptions(opts EmailListOptions) (map[string]any, error) {
+	values := url.Values{}
+	if opts.Limit != nil {
+		values.Set("limit", strconv.Itoa(*opts.Limit))
+	}
+	setIfNotEmpty(values, "cursor", opts.Cursor)
+	setIfNotEmpty(values, "to", opts.To)
+	setIfNotEmpty(values, "status", opts.Status)
+	for _, tag := range opts.Tags {
+		if tag != "" {
+			values.Add("tag", tag)
+		}
+	}
+	if opts.CreatedAfter != nil {
+		values.Set("created_after", opts.CreatedAfter.UTC().Format(time.RFC3339Nano))
+	}
+	if opts.CreatedBefore != nil {
+		values.Set("created_before", opts.CreatedBefore.UTC().Format(time.RFC3339Nano))
+	}
+	if opts.Test != nil {
+		values.Set("test", strconv.FormatBool(*opts.Test))
+	}
+	setIfNotEmpty(values, "stream", opts.Stream)
+	setIfNotEmpty(values, "tenant", opts.Tenant)
+	return s.client.Request(http.MethodGet, "/emails"+encodeQuery(values), nil, nil)
+}
+
+func setIfNotEmpty(values url.Values, key, value string) {
+	if value != "" {
+		values.Set(key, value)
+	}
 }
 
 func (s EmailsService) Get(id string) (map[string]any, error) {

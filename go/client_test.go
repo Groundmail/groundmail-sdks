@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	groundmail "github.com/Groundmail/groundmail-sdks/go"
 )
@@ -184,4 +185,100 @@ func TestValidateError(t *testing.T) {
 	if _, err := client.Validate("a@b.com", nil); err == nil {
 		t.Fatal("expected an error for a 401")
 	}
+}
+
+// listURIs records the raw request target of every request the client makes.
+func listURIs(t *testing.T) (*groundmail.Client, *[]string) {
+	t.Helper()
+	uris := []string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		uris = append(uris, r.RequestURI)
+		_ = json.NewEncoder(w).Encode(map[string]any{"emails": []any{}})
+	}))
+	t.Cleanup(server.Close)
+	client, err := groundmail.NewClient("gm_test", server.URL, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client, &uris
+}
+
+func assertURIs(t *testing.T, got []string, want ...string) {
+	t.Helper()
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("request URIs\n got: %q\nwant: %q", got, want)
+	}
+}
+
+func TestEmailsListWithoutFilters(t *testing.T) {
+	client, uris := listURIs(t)
+	limit := 10
+	for _, call := range []func() (map[string]any, error){
+		func() (map[string]any, error) { return client.Emails.List(nil, "") },
+		func() (map[string]any, error) { return client.Emails.List(&limit, "") },
+		func() (map[string]any, error) { return client.Emails.List(&limit, "c_1") },
+		func() (map[string]any, error) { return client.Emails.ListWithOptions(groundmail.EmailListOptions{}) },
+	} {
+		if _, err := call(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertURIs(t, *uris, "/emails", "/emails?limit=10", "/emails?cursor=c_1&limit=10", "/emails")
+}
+
+func TestEmailsListWithOptionsEncodesPlusInTo(t *testing.T) {
+	client, uris := listURIs(t)
+	if _, err := client.Emails.ListWithOptions(groundmail.EmailListOptions{To: "a+b@x.com"}); err != nil {
+		t.Fatal(err)
+	}
+	assertURIs(t, *uris, "/emails?to=a%2Bb%40x.com")
+}
+
+func TestEmailsListWithOptionsRepeatsTags(t *testing.T) {
+	client, uris := listURIs(t)
+	if _, err := client.Emails.ListWithOptions(groundmail.EmailListOptions{Tags: []string{"order_id:ord_123", "plan"}}); err != nil {
+		t.Fatal(err)
+	}
+	assertURIs(t, *uris, "/emails?tag=order_id%3Aord_123&tag=plan")
+}
+
+func TestEmailsListWithOptionsDateBounds(t *testing.T) {
+	client, uris := listURIs(t)
+	after := time.Date(2026, 12, 1, 9, 30, 0, 0, time.FixedZone("CET", 3600))
+	before := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	if _, err := client.Emails.ListWithOptions(groundmail.EmailListOptions{CreatedAfter: &after, CreatedBefore: &before}); err != nil {
+		t.Fatal(err)
+	}
+	assertURIs(t, *uris, "/emails?created_after=2026-12-01T08%3A30%3A00Z&created_before=2026-12-08T00%3A00%3A00Z")
+}
+
+func TestEmailsListWithOptionsBoolsAndRemainingFilters(t *testing.T) {
+	client, uris := listURIs(t)
+	yes, no, limit := true, false, 5
+	for _, opts := range []groundmail.EmailListOptions{
+		{Test: &yes},
+		{Test: &no},
+		{Limit: &limit, Status: "bounced", Stream: "product", Tenant: "cust_1"},
+	} {
+		if _, err := client.Emails.ListWithOptions(opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertURIs(t, *uris,
+		"/emails?test=true",
+		"/emails?test=false",
+		"/emails?limit=5&status=bounced&stream=product&tenant=cust_1",
+	)
+}
+
+func TestOtherListsDereferencePointerParams(t *testing.T) {
+	client, uris := listURIs(t)
+	limit, inbound := 3, true
+	if _, err := client.Domains.List(&limit, "", &inbound); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Domains.List(nil, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	assertURIs(t, *uris, "/domains?inbound_enabled=true&limit=3", "/domains")
 }

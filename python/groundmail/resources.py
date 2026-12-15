@@ -1,16 +1,65 @@
 from __future__ import annotations
 
+from datetime import date, datetime
 from typing import Any
 
 from groundmail.http import HttpClient
+
+
+def _iso_bound(name: str, value: str | date | datetime | None) -> str | None:
+    """Serializes a date filter: a `datetime` as RFC 3339 with its offset, a `date` as `YYYY-MM-DD`."""
+    if value is None or isinstance(value, str):
+        return value or None
+    if isinstance(value, datetime):
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError(
+                f"{name} needs a timezone: the API refuses a time without an offset "
+                "(use datetime(..., tzinfo=timezone.utc) or a date)"
+            )
+        return value.isoformat()
+    return value.isoformat()
 
 
 class EmailsResource:
     def __init__(self, http: HttpClient) -> None:
         self._http = http
 
-    def list(self, *, limit: int | None = None, cursor: str | None = None) -> dict[str, Any]:
-        return self._http.request("GET", f"/emails{self._http.query({'limit': limit, 'cursor': cursor})}")
+    def list(
+        self,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+        to: str | None = None,
+        status: str | None = None,
+        tag: str | list[str] | None = None,
+        created_after: str | date | datetime | None = None,
+        created_before: str | date | datetime | None = None,
+        test: bool | None = None,
+        stream: str | None = None,
+        tenant: str | None = None,
+    ) -> dict[str, Any]:
+        """Lists sent emails, newest first, optionally filtered.
+
+        Filters combine with AND. `tag` is `name:value` or `name`, or a list of them
+        (an email must have all). `created_after` (inclusive) and `created_before`
+        (exclusive) take an ISO 8601 string, a `date` (midnight UTC) or a `datetime`
+        with a timezone; a naive `datetime` raises `ValueError`, since the API
+        refuses a time without an offset.
+        """
+        tags = [tag] if isinstance(tag, str) else tag
+        params = {
+            "limit": limit,
+            "cursor": cursor,
+            "test": test,
+            "tenant": tenant,
+            "stream": stream,
+            "status": status,
+            "to": to,
+            "tag": [t for t in tags if t] if tags else None,
+            "created_after": _iso_bound("created_after", created_after),
+            "created_before": _iso_bound("created_before", created_before),
+        }
+        return self._http.request("GET", f"/emails{self._http.query(params)}")
 
     def get(self, email_id: str) -> dict[str, Any]:
         return self._http.request("GET", f"/emails/{email_id}")

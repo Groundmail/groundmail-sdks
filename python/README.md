@@ -33,6 +33,25 @@ print(result["verdict"], result["reasons"], result["suggestion"])
 
 `verdict` is `valid`, `risky` or `invalid`. Pass `mailbox_check=True` to also confirm the mailbox exists ($0.01 per answer marked `billed`), and `tx.validate_batch([...])` for up to 100 addresses at once. See https://docs.groundmail.dev/validation?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks
 
+## Find sent emails
+
+List sent emails, newest first, filtered by recipient, status, tag or date. Filters combine, and `next_cursor` pages through the matches:
+
+```python
+from datetime import datetime, timezone
+
+page = tx.emails.list(
+    to="jane@acme.com",
+    status="bounced",
+    tag=["order_id:ord_123", "plan"],
+    created_after=datetime(2026, 12, 1, tzinfo=timezone.utc),
+)
+for email in page["emails"]:
+    print(email["id"], email["status"])
+```
+
+Dates take an ISO 8601 string, a `date` or a timezone-aware `datetime`; a naive `datetime` raises `ValueError`. `test`, `stream`, `tenant`, `limit` and `cursor` work too. See https://docs.groundmail.dev/emails?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks#filter-the-list
+
 ## Azure managed identity (no API key)
 
 On Azure, pass a token provider instead of a key. The client caches the token until shortly before it expires:

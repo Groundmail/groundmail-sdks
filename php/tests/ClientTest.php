@@ -178,4 +178,78 @@ final class ClientTest extends TestCase
         $this->expectException(GroundmailError::class);
         $client->validate('a@b.com');
     }
+
+    /**
+     * @param list<string> $paths
+     */
+    private function listClient(array &$paths): Client
+    {
+        return new Client(
+            'gm_test_key',
+            transport: function (string $method, string $path) use (&$paths): array {
+                $paths[] = $path;
+
+                return ['emails' => []];
+            },
+        );
+    }
+
+    public function testEmailsListWithoutFilters(): void
+    {
+        $paths = [];
+        $client = $this->listClient($paths);
+        $client->emails->list();
+        $client->emails->list(10);
+        $client->emails->list(10, 'c_1');
+
+        self::assertSame(['/emails', '/emails?limit=10', '/emails?limit=10&cursor=c_1'], $paths);
+    }
+
+    public function testEmailsListEncodesPlusInTo(): void
+    {
+        $paths = [];
+        $this->listClient($paths)->emails->list(to: 'a+b@x.com');
+
+        self::assertSame('/emails?to=a%2Bb%40x.com', $paths[0]);
+    }
+
+    public function testEmailsListRepeatsTagsWithoutBrackets(): void
+    {
+        $paths = [];
+        $client = $this->listClient($paths);
+        $client->emails->list(tag: ['order_id:ord_123', 'plan']);
+        $client->emails->list(tag: 'plan');
+
+        self::assertSame('/emails?tag=order_id%3Aord_123&tag=plan', $paths[0]);
+        self::assertSame('/emails?tag=plan', $paths[1]);
+    }
+
+    public function testEmailsListDateBounds(): void
+    {
+        $paths = [];
+        $this->listClient($paths)->emails->list(createdAfter: '2026-12-01T09:30:00+01:00', createdBefore: '2026-12-08');
+
+        self::assertSame('/emails?created_after=2026-12-01T09%3A30%3A00%2B01%3A00&created_before=2026-12-08', $paths[0]);
+    }
+
+    public function testEmailsListSendsBoolsAndPositionalCallersStillWork(): void
+    {
+        $paths = [];
+        $client = $this->listClient($paths);
+        $client->emails->list(test: true);
+        $client->emails->list(test: false);
+        $client->emails->list(5, null, null, 'bounced', null, null, null, null, 'product', 'cust_1');
+
+        self::assertSame('/emails?test=true', $paths[0]);
+        self::assertSame('/emails?test=false', $paths[1]);
+        self::assertSame('/emails?limit=5&tenant=cust_1&stream=product&status=bounced', $paths[2]);
+    }
+
+    public function testOtherListBoolParamsAreLowercase(): void
+    {
+        $paths = [];
+        $this->listClient($paths)->domains->list(inboundEnabled: true);
+
+        self::assertSame('/domains?inbound_enabled=true', $paths[0]);
+    }
 }

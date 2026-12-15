@@ -1,13 +1,34 @@
 # frozen_string_literal: true
 
+require "date"
+require "time"
+
 module Groundmail
   class EmailsResource
     def initialize(http)
       @http = http
     end
 
-    def list(limit: nil, cursor: nil)
-      @http.request("GET", "/emails#{@http.query({ "limit" => limit, "cursor" => cursor })}")
+    # Lists sent emails, newest first. Filters combine with AND. tag: is
+    # "name:value" or "name", or an Array of them (an email must have all).
+    # created_after: (inclusive) and created_before: (exclusive) take an ISO 8601
+    # String, a Date (midnight UTC) or a Time/DateTime (sent as RFC 3339 with its offset).
+    def list(limit: nil, cursor: nil, to: nil, status: nil, tag: nil, created_after: nil, created_before: nil,
+             test: nil, stream: nil, tenant: nil)
+      tags = Array(tag).reject { |t| t.nil? || t.to_s.empty? }
+      params = {
+        "limit" => limit,
+        "cursor" => cursor,
+        "test" => test,
+        "tenant" => tenant,
+        "stream" => stream,
+        "status" => status,
+        "to" => to,
+        "tag" => tags.empty? ? nil : tags,
+        "created_after" => iso_bound(created_after),
+        "created_before" => iso_bound(created_before)
+      }
+      @http.request("GET", "/emails#{@http.query(params)}")
     end
 
     def get(email_id)
@@ -49,6 +70,13 @@ module Groundmail
     end
 
     private
+
+    def iso_bound(value)
+      return nil if value.nil? || value.to_s.empty?
+      return value.iso8601 if value.is_a?(Time) || value.is_a?(DateTime) || value.is_a?(Date)
+
+      value.to_s
+    end
 
     def serialize_send_params(params)
       body = {

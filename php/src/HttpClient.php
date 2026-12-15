@@ -7,7 +7,7 @@ namespace Groundmail;
 final class HttpClient
 {
     public const DEFAULT_API_BASE_URL = 'https://api.groundmail.dev';
-    public const VERSION = '0.8.7';
+    public const VERSION = '0.9.0';
 
     /** @param callable(string, string, ?array<string, mixed>, array<string, string>): array<string, mixed>|null $transport */
     public function __construct(
@@ -73,16 +73,37 @@ final class HttpClient
     }
 
     /**
+     * Builds `?a=1&b=2`, skipping nulls. A list repeats its key (`tag=a&tag=b`, no
+     * `[0]` brackets, which the API would read as another parameter), a bool is sent
+     * as `true`/`false`, and values are RFC 3986 encoded so `+` becomes `%2B`.
+     *
      * @param array<string, mixed> $params
      */
     public function query(array $params): string
     {
-        $filtered = array_filter($params, static fn ($value) => $value !== null);
-        if ($filtered === []) {
-            return '';
+        $pairs = [];
+        foreach ($params as $key => $value) {
+            foreach (is_array($value) ? $value : [$value] as $item) {
+                if ($item === null) {
+                    continue;
+                }
+                $pairs[] = rawurlencode((string) $key).'='.rawurlencode(self::queryValue($item));
+            }
         }
 
-        return '?'.http_build_query($filtered);
+        return $pairs === [] ? '' : '?'.implode('&', $pairs);
+    }
+
+    private static function queryValue(mixed $value): string
+    {
+        if (is_bool($value)) {
+            return $value ? 'true' : 'false';
+        }
+        if (!is_scalar($value) && !$value instanceof \Stringable) {
+            throw new \InvalidArgumentException('Query values must be scalars');
+        }
+
+        return (string) $value;
     }
 
     /**

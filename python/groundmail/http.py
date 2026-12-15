@@ -156,7 +156,20 @@ class HttpClient:
 
     @staticmethod
     def query(params: dict[str, Any]) -> str:
-        filtered = {key: value for key, value in params.items() if value is not None}
+        """Builds `?a=1&b=2` from params, skipping None.
+
+        A list or tuple value repeats its key (`tag=a&tag=b`), and a bool is sent
+        as `true`/`false`, which is what the API reads (Python's `str(True)` is `True`).
+        """
+        filtered = {key: _query_value(value) for key, value in params.items() if value is not None}
         if not filtered:
             return ""
-        return "?" + urllib.parse.urlencode(filtered)
+        return "?" + urllib.parse.urlencode(filtered, doseq=True)
+
+
+def _query_value(value: Any) -> Any:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (list, tuple)):
+        return [_query_value(item) for item in value if item is not None]
+    return value

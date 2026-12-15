@@ -117,4 +117,52 @@ class ClientTest < Minitest::Test
 
     assert_raises(Groundmail::Error) { client.validate("a@b.com") }
   end
+
+  def list_path(**params)
+    paths = []
+    client = Groundmail::Client.new(
+      "gm_test_key",
+      transport: lambda do |_method, path, _body, _headers|
+        paths << path
+        { "emails" => [] }
+      end
+    )
+    client.emails.list(**params)
+    paths.last
+  end
+
+  def test_emails_list_without_filters
+    assert_equal "/emails", list_path
+    assert_equal "/emails?limit=10", list_path(limit: 10)
+    assert_equal "/emails?limit=10&cursor=c_1", list_path(limit: 10, cursor: "c_1")
+  end
+
+  def test_emails_list_encodes_plus_in_to
+    assert_equal "/emails?to=a%2Bb%40x.com", list_path(to: "a+b@x.com")
+  end
+
+  def test_emails_list_repeats_tags_without_brackets
+    assert_equal "/emails?tag=order_id%3Aord_123&tag=plan", list_path(tag: ["order_id:ord_123", "plan"])
+    assert_equal "/emails?tag=plan", list_path(tag: "plan")
+  end
+
+  def test_emails_list_date_bounds
+    assert_equal(
+      "/emails?created_after=2026-12-01T09%3A30%3A00%2B01%3A00&created_before=2026-12-08T00%3A00%3A00Z",
+      list_path(created_after: Time.new(2026, 12, 1, 9, 30, 0, "+01:00"), created_before: Time.utc(2026, 12, 8))
+    )
+    assert_equal(
+      "/emails?created_after=2026-12-01&created_before=2026-12-02",
+      list_path(created_after: Date.new(2026, 12, 1), created_before: "2026-12-02")
+    )
+  end
+
+  def test_emails_list_sends_bools_and_remaining_filters
+    assert_equal "/emails?test=true", list_path(test: true)
+    assert_equal "/emails?test=false", list_path(test: false)
+    assert_equal(
+      "/emails?limit=5&tenant=cust_1&stream=product&status=bounced",
+      list_path(limit: 5, status: "bounced", stream: "product", tenant: "cust_1")
+    )
+  end
 end

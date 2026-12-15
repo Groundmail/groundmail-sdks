@@ -141,3 +141,69 @@ def test_validate_error_raises(client: Groundmail) -> None:
     )
     with patch("urllib.request.urlopen", side_effect=error), pytest.raises(GroundmailError):
         client.validate("a@b.com")
+
+
+def _list_url(client: Groundmail, **params: object) -> str:
+    with patch("urllib.request.urlopen", return_value=_response(b'{"emails": []}')) as urlopen:
+        client.emails.list(**params)  # type: ignore[arg-type]
+    return urlopen.call_args.args[0].full_url
+
+
+def test_emails_list_without_filters(client: Groundmail) -> None:
+    assert _list_url(client) == "https://api.example.com/emails"
+    assert _list_url(client, limit=10) == "https://api.example.com/emails?limit=10"
+    assert _list_url(client, limit=10, cursor="c_1") == "https://api.example.com/emails?limit=10&cursor=c_1"
+
+
+def test_emails_list_encodes_plus_in_to(client: Groundmail) -> None:
+    assert _list_url(client, to="a+b@x.com") == "https://api.example.com/emails?to=a%2Bb%40x.com"
+
+
+def test_emails_list_repeats_tags_without_brackets(client: Groundmail) -> None:
+    assert (
+        _list_url(client, tag=["order_id:ord_123", "plan"])
+        == "https://api.example.com/emails?tag=order_id%3Aord_123&tag=plan"
+    )
+    assert _list_url(client, tag="plan") == "https://api.example.com/emails?tag=plan"
+
+
+def test_emails_list_date_bounds(client: Groundmail) -> None:
+    from datetime import date, datetime, timedelta, timezone
+
+    url = _list_url(
+        client,
+        created_after=datetime(2026, 12, 1, 9, 30, tzinfo=timezone(timedelta(hours=1))),
+        created_before=datetime(2026, 12, 8, tzinfo=timezone.utc),
+    )
+    assert url == (
+        "https://api.example.com/emails?created_after=2026-12-01T09%3A30%3A00%2B01%3A00"
+        "&created_before=2026-12-08T00%3A00%3A00%2B00%3A00"
+    )
+    assert (
+        _list_url(client, created_after=date(2026, 12, 1), created_before="2026-12-02")
+        == "https://api.example.com/emails?created_after=2026-12-01&created_before=2026-12-02"
+    )
+
+
+def test_emails_list_rejects_a_naive_datetime(client: Groundmail) -> None:
+    from datetime import datetime
+
+    with patch("urllib.request.urlopen") as urlopen:
+        with pytest.raises(ValueError, match="created_after"):
+            client.emails.list(created_after=datetime(2026, 12, 1, 9, 30))
+    urlopen.assert_not_called()
+
+
+def test_emails_list_sends_bools_and_remaining_filters(client: Groundmail) -> None:
+    assert _list_url(client, test=True) == "https://api.example.com/emails?test=true"
+    assert _list_url(client, test=False) == "https://api.example.com/emails?test=false"
+    assert (
+        _list_url(client, limit=5, status="bounced", stream="product", tenant="cust_1")
+        == "https://api.example.com/emails?limit=5&tenant=cust_1&stream=product&status=bounced"
+    )
+
+
+def test_other_list_bool_params_are_lowercase(client: Groundmail) -> None:
+    with patch("urllib.request.urlopen", return_value=_response()) as urlopen:
+        client.domains.list(inbound_enabled=True)
+    assert urlopen.call_args.args[0].full_url == "https://api.example.com/domains?inbound_enabled=true"
