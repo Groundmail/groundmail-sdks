@@ -4,7 +4,22 @@ require "date"
 require "time"
 
 module Groundmail
+  # Date filters for list endpoints: a Time/DateTime as RFC 3339 with its offset,
+  # a Date as YYYY-MM-DD, a String as given.
+  module DateBounds
+    private
+
+    def iso_bound(value)
+      return nil if value.nil? || value.to_s.empty?
+      return value.iso8601 if value.is_a?(Time) || value.is_a?(DateTime) || value.is_a?(Date)
+
+      value.to_s
+    end
+  end
+
   class EmailsResource
+    include DateBounds
+
     def initialize(http)
       @http = http
     end
@@ -71,13 +86,6 @@ module Groundmail
 
     private
 
-    def iso_bound(value)
-      return nil if value.nil? || value.to_s.empty?
-      return value.iso8601 if value.is_a?(Time) || value.is_a?(DateTime) || value.is_a?(Date)
-
-      value.to_s
-    end
-
     def serialize_send_params(params)
       body = {
         "from" => params["from"] || params[:from],
@@ -99,6 +107,43 @@ module Groundmail
       body["unsubscribe"] = params["unsubscribe"] || params[:unsubscribe] if params.key?("unsubscribe") || params.key?(:unsubscribe)
 
       body
+    end
+  end
+
+  class ReceivedEmailsResource
+    include DateBounds
+
+    def initialize(http)
+      @http = http
+    end
+
+    # Lists received emails, newest first. Filters combine with AND. domain: is a
+    # receiving domain, in_reply_to_email: the id of a sent email the message
+    # replies to, to: a recipient address and from: the sender address.
+    # received_after: (inclusive) and received_before: (exclusive) take an ISO 8601
+    # String, a Date (midnight UTC) or a Time/DateTime (sent as RFC 3339 with its offset).
+    def list(limit: nil, cursor: nil, domain: nil, in_reply_to_email: nil, to: nil, from: nil,
+             received_after: nil, received_before: nil)
+      params = {
+        "limit" => limit,
+        "cursor" => cursor,
+        "domain" => domain,
+        "in_reply_to_email" => in_reply_to_email,
+        "to" => to,
+        "from" => from,
+        "received_after" => iso_bound(received_after),
+        "received_before" => iso_bound(received_before)
+      }
+      @http.request("GET", "/received-emails#{@http.query(params)}")
+    end
+
+    def get(received_email_id)
+      @http.request("GET", "/received-emails/#{URI.encode_www_form_component(received_email_id)}")
+    end
+
+    # Sends a routed email to its route's URL or forwarding address again.
+    def retry_forward(received_email_id)
+      @http.request("POST", "/received-emails/#{URI.encode_www_form_component(received_email_id)}/forward/retry")
     end
   end
 
@@ -166,6 +211,12 @@ module Groundmail
 
     def delete(webhook_id)
       @http.request("DELETE", "/webhooks/#{URI.encode_www_form_component(webhook_id)}")
+    end
+
+    # Checks a Groundmail-Signature header against the raw request body; see
+    # Groundmail::Webhooks.verify_signature.
+    def verify(secret:, payload:, header:, tolerance: Webhooks::DEFAULT_TOLERANCE, now: nil)
+      Webhooks.verify_signature(secret: secret, payload: payload, header: header, tolerance: tolerance, now: now)
     end
   end
 

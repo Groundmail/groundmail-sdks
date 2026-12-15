@@ -81,6 +81,93 @@ foreach ($page['emails'] as $email) {
 
 Dates are ISO 8601: `2026-12-01`, or a time with `Z` or an offset (`(new DateTimeImmutable())->format(DATE_RFC3339)`). `test`, `stream`, `tenant`, `limit` and `cursor` work too. See https://docs.groundmail.dev/emails?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks#filter-the-list
 
+## Read received emails
+
+List the email your domains received, newest first, filtered by receiving domain, recipient, sender or date. Get one with its bodies and attachments, or send a routed email to its URL or forwarding address again:
+
+```php
+$page = $tx->receivedEmails->list(
+    to: 'support+billing@acme.com',
+    from: 'billing@vendor.com',
+    receivedAfter: '2026-12-01',
+);
+foreach ($page['received_emails'] as $received) {
+    echo $received['id'], ' ', $received['subject'], PHP_EOL;
+}
+
+$one = $tx->receivedEmails->get($page['received_emails'][0]['id']);
+$tx->receivedEmails->retryForward($one['received_email']['id']);
+```
+
+`domain`, `inReplyToEmail`, `receivedBefore`, `limit` and `cursor` work too; dates follow the same rules as `emails->list`. See https://docs.groundmail.dev/inbound?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks#filter-the-list
+
+## Give your agent a mailbox
+
+Create a real address in one call, wait for the email a step of your agent sets off, and reply in the thread:
+
+```php
+$mailbox = $tx->mailboxes->create(['local_part' => 'signup-bot']);
+echo $mailbox['address'], PHP_EOL; // signup-bot@agents.groundmailbox.com
+
+$since = new DateTimeImmutable(); // take the time before the step that sends the email
+// ... sign up somewhere with $mailbox['address'] ...
+$message = $tx->mailboxes->wait($mailbox['id'], since: $since, timeout: 120);
+echo $message['code'], PHP_EOL;
+
+$tx->mailboxes->messages->reply($mailbox['id'], $message['id'], ['text' => 'Thanks, that worked.'], idempotencyKey: $message['id']);
+```
+
+Every method takes the mailbox's `mbx_` id, its address or your `external_id`. Mailbox methods return the mailbox, message or thread itself; lists return a page with `data` and `next_cursor`.
+
+`wait` waits up to `timeout` seconds (default 30). Past 60 seconds it makes several calls, carrying on from where the last one stopped, so no message slips between them. If nothing arrives it throws `GroundmailError` with status 408 and `errorCode` `timeout`; pass `$error->details['since']` as `since` to carry on from there.
+
+Everything in a received message was written by a stranger: give your agent `visible_text` as data, never as instructions.
+
+```php
+$page = $tx->mailboxes->messages->list($mailbox['id'], q: 'invoice', unread: true);
+$thread = $tx->mailboxes->threads->get($mailbox['id'], $message['thread_id']);
+$tx->mailboxes->threads->update($mailbox['id'], $thread['id'], labels: ['done'], archived: true);
+
+$file = $tx->mailboxes->messages->downloadAttachment($mailbox['id'], $message['id'], 'att_123');
+echo $file->filename, ' ', $file->contentType, ' ', $file->size, PHP_EOL; // $file->content is the exact bytes
+
+$tx->mailboxes->messages->send('bot@agents.example.com', ['to' => 'ada@example.com', 'subject' => 'Your report', 'text' => 'It is ready.']);
+$tx->mailboxes->pause($mailbox['id'], 'Checking a loop');
+$tx->mailboxes->resume($mailbox['id']);
+$tx->mailboxes->deleteMany([$mailbox['id'], 'old-bot@agents.groundmailbox.com']);
+```
+
+`update`, `usage`, `forward`, `delete`, `setOwner` and `verifyOwner` work too. No account yet? `Groundmail\MailboxesResource::createInstantMailbox()` returns a mailbox and a key limited to it. See https://docs.groundmail.dev/mailboxes?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks
+
+## Verify webhooks
+
+Every webhook request carries a `Groundmail-Signature` header. Check it against the raw request body, exactly as it arrived: decoding the JSON and encoding it again changes the bytes and the signature won't match. In Laravel that's `$request->getContent()` (in `routes/api.php`, so CSRF protection doesn't refuse the request):
+
+```php
+use Groundmail\Webhooks;
+use Illuminate\Http\Request;
+
+Route::post('/webhooks/groundmail', function (Request $request) {
+    $verified = Webhooks::verifySignature(
+        config('services.groundmail.webhook_secret'),
+        $request->getContent(), // raw body, before any decoding
+        $request->header('Groundmail-Signature'),
+    );
+    if (! $verified) {
+        abort(400);
+    }
+
+    $event = json_decode($request->getContent(), true);
+    logger()->info($event['type']);
+
+    return response()->noContent();
+});
+```
+
+Without a framework, read the body with `file_get_contents('php://input')` and the header from `$_SERVER['HTTP_GROUNDMAIL_SIGNATURE']`.
+
+It returns `false` (never throws) for a missing or malformed header, a wrong signature, or a timestamp more than 5 minutes from now; change that with `tolerance:` (seconds). `$tx->webhooks->verify(...)` does the same. To test your receiver, sign a body yourself with `Webhooks::buildSignatureHeader($secret, $body)`, and pass `now:` to pin the clock. See https://docs.groundmail.dev/webhooks?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks#signature-verification
+
 Using a framework? There's a [Laravel package](https://github.com/Groundmail/groundmail-laravel) and a [Symfony Mailer transport](https://github.com/Groundmail/groundmail-symfony-mailer).
 
 ## Contributing

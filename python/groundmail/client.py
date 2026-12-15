@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from groundmail.contacts import ContactsResource, ListsResource
 from groundmail.errors import GroundmailError
 from groundmail.http import HttpClient, TokenProvider
+from groundmail.mailboxes import MailboxesResource
 from groundmail.resources import (
     DomainsResource,
     EmailsResource,
+    ReceivedEmailsResource,
     SuppressionsResource,
     TemplatesResource,
     WebhooksResource,
@@ -33,10 +36,14 @@ class Groundmail:
         """
         self._http = HttpClient(api_key, base_url=base_url, token_provider=token_provider)
         self.emails = EmailsResource(self._http)
+        self.received_emails = ReceivedEmailsResource(self._http)
         self.domains = DomainsResource(self._http)
         self.webhooks = WebhooksResource(self._http)
         self.templates = TemplatesResource(self._http)
         self.suppressions = SuppressionsResource(self._http)
+        self.mailboxes = MailboxesResource(self._http)
+        self.contacts = ContactsResource(self._http)
+        self.lists = ListsResource(self._http)
 
     def request(self, method: str, path: str, *, body: Any = None, headers: dict[str, str] | None = None) -> Any:
         return self._http.request(method, path, body=body, headers=headers)

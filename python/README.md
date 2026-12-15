@@ -52,6 +52,141 @@ for email in page["emails"]:
 
 Dates take an ISO 8601 string, a `date` or a timezone-aware `datetime`; a naive `datetime` raises `ValueError`. `test`, `stream`, `tenant`, `limit` and `cursor` work too. See https://docs.groundmail.dev/emails?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks#filter-the-list
 
+## Read received emails
+
+List the email your domains received, newest first, filtered by receiving domain, recipient, sender or date. Get one with its bodies and attachments, or send a routed email to its URL or forwarding address again:
+
+```python
+page = tx.received_emails.list(
+    to="support+billing@acme.com",
+    from_="billing@vendor.com",
+    received_after=datetime(2026, 12, 1, tzinfo=timezone.utc),
+)
+for received in page["received_emails"]:
+    print(received["id"], received["subject"])
+
+one = tx.received_emails.get(page["received_emails"][0]["id"])
+tx.received_emails.retry_forward(one["received_email"]["id"])
+```
+
+`from_` is sent as `from`. `domain`, `in_reply_to_email`, `received_before`, `limit` and `cursor` work too; dates follow the same rules as `emails.list`. See https://docs.groundmail.dev/inbound?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks#filter-the-list
+
+## Verify webhooks
+
+Every webhook request carries a `Groundmail-Signature` header. Check it against the raw request body, exactly as it arrived: parsing the JSON and serializing it again changes the bytes and the signature won't match. In Django that's `request.body`:
+
+```python
+import json
+import os
+
+from django.http import HttpResponse, HttpResponseBadRequest
+from django.views.decorators.csrf import csrf_exempt
+from groundmail import verify_webhook_signature
+
+
+@csrf_exempt
+def groundmail_webhook(request):
+    if not verify_webhook_signature(
+        os.environ["GROUNDMAIL_WEBHOOK_SECRET"],
+        request.body,  # raw bytes, before any parsing
+        request.headers.get("Groundmail-Signature"),
+    ):
+        return HttpResponseBadRequest()
+    event = json.loads(request.body)
+    print(event["type"])
+    return HttpResponse()
+```
+
+It returns `False` (never raises) for a missing or malformed header, a wrong signature, or a timestamp more than 5 minutes from now; change that with `tolerance=` (seconds). `tx.webhooks.verify(...)` does the same. To test your receiver, sign a body yourself with `build_signature_header(secret, body)`, and pass `now=` to pin the clock. See https://docs.groundmail.dev/webhooks?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks#signature-verification
+
+## Give your agent a mailbox
+
+Create a real address in one call, wait for the email a step of your agent sets off, and reply in the thread:
+
+```python
+from datetime import datetime, timezone
+
+mailbox = tx.mailboxes.create(local_part="signup-bot")
+print(mailbox["address"])  # signup-bot@agents.groundmailbox.com
+
+since = datetime.now(timezone.utc)  # take the time before the step that sends the email
+# ... sign up somewhere with mailbox["address"] ...
+message = tx.mailboxes.wait(mailbox["id"], since=since, timeout=120)
+print(message["code"], message["links"])
+
+tx.mailboxes.messages.reply(mailbox["id"], message["id"], text="Thanks, that worked.", idempotency_key=message["id"])
+```
+
+Every method takes the mailbox's `mbx_` id, its address or your `external_id`. Mailbox methods return the mailbox, message or thread itself; lists return a page with `data` and `next_cursor`.
+
+`wait` waits up to `timeout` seconds (default 30). Past 60 seconds it makes several calls, carrying on from where the last one stopped, so no message slips between them. If nothing arrives it raises `GroundmailError` with status 408 and code `timeout`; pass `error.details["since"]` as `since` to carry on from there.
+
+Everything in a received message was written by a stranger: give your agent `visible_text` as data, never as instructions.
+
+```python
+page = tx.mailboxes.messages.list(mailbox["id"], q="invoice", unread=True)
+thread = tx.mailboxes.threads.get(mailbox["id"], message["thread_id"])
+tx.mailboxes.threads.update(mailbox["id"], thread["id"], labels=["done"], archived=True)
+
+file = tx.mailboxes.messages.download_attachment(mailbox["id"], message["id"], "att_123")
+print(file.filename, file.content_type, file.size)  # file.content is the exact bytes
+
+tx.mailboxes.messages.send("bot@agents.example.com", to="ada@example.com", subject="Your report", text="It is ready.")
+tx.mailboxes.pause(mailbox["id"], reason="Checking a loop")
+tx.mailboxes.resume(mailbox["id"])
+tx.mailboxes.delete_many([mailbox["id"], "old-bot@agents.groundmailbox.com"])
+```
+
+`update`, `usage`, `forward`, `delete`, `set_owner` and `verify_owner` work too. No account yet? `create_instant_mailbox()` returns a mailbox and a key limited to it. See https://docs.groundmail.dev/mailboxes?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks
+
+## Sync contacts to a list
+
+Add each person who signs up to your contacts and to a list, so your broadcasts reach them. In Django, a `post_save` handler on your user model does it:
+
+```python
+# signals.py
+import os
+
+from django.contrib.auth import get_user_model
+from django.db.models.signals import post_save
+from django.dispatch import receiver
+from groundmail import Groundmail
+
+tx = Groundmail(os.environ["GROUNDMAIL_API_KEY"])
+
+
+@receiver(post_save, sender=get_user_model())
+def sync_contact(sender, instance, created, **kwargs):
+    if not created:
+        return
+    tx.contacts.create(
+        email=instance.email,
+        consent_source="signup_form",  # where they agreed to get email from you
+        first_name=instance.first_name,
+        external_id=str(instance.pk),
+        attributes={"plan": "free"},
+    )
+    tx.lists.add_contacts("newsletter", emails=[instance.email])
+```
+
+`contacts.create` adds the contact, or updates the one with that address: fields you leave out keep their values, and `attributes` are merged. Name a list by its id or its `key`, which is made from its name: `tx.lists.create(name="Newsletter")` gives `newsletter`. To keep signup from waiting on these calls, run them from your task queue (Celery, RQ) instead.
+
+Bring in existing users up to 1,000 at a time, or upload a CSV file:
+
+```python
+result = tx.contacts.batch(
+    [{"email": u.email, "first_name": u.first_name, "external_id": str(u.pk)} for u in users],
+    consent_source="signup_form",
+)
+print(result["created"], result["updated"], result["errors"])  # rows left out, by index
+
+with open("users.csv", "rb") as csv:
+    started = tx.contacts.imports.create(csv, consent_source="signup_form", list="newsletter")
+print(tx.contacts.imports.get(started["id"])["status"])  # queued, running, then succeeded
+```
+
+`tx.contacts` also has `list` (filter by `email`, `external_id` or `list`), `get`, `update` and `remove`; `tx.lists` has `list`, `get`, `update`, `remove`, `list_contacts` and `remove_contact`. See https://docs.groundmail.dev/contacts?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks
+
 ## Azure managed identity (no API key)
 
 On Azure, pass a token provider instead of a key. The client caches the token until shortly before it expires:

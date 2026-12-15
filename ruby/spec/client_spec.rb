@@ -2,6 +2,9 @@
 
 require "minitest/autorun"
 require "groundmail"
+# CI runs this file alone, so it loads the other SDK specs that need no extra gems.
+require_relative "webhooks_spec"
+require_relative "mailboxes_spec"
 
 class ClientTest < Minitest::Test
   def test_sends_its_user_agent
@@ -164,5 +167,76 @@ class ClientTest < Minitest::Test
       "/emails?limit=5&tenant=cust_1&stream=product&status=bounced",
       list_path(limit: 5, status: "bounced", stream: "product", tenant: "cust_1")
     )
+  end
+
+  def received_client(sent, response: { "received_emails" => [] })
+    Groundmail::Client.new(
+      "gm_test_key",
+      transport: lambda do |method, path, body, _headers|
+        sent << { method: method, path: path, body: body }
+        response
+      end
+    )
+  end
+
+  def received_list_path(**params)
+    sent = []
+    received_client(sent).received_emails.list(**params)
+    assert_equal "GET", sent.last[:method]
+    sent.last[:path]
+  end
+
+  def test_received_emails_list_without_filters
+    assert_equal "/received-emails", received_list_path
+    assert_equal "/received-emails?limit=10&cursor=c_1", received_list_path(limit: 10, cursor: "c_1")
+  end
+
+  def test_received_emails_list_maps_each_filter
+    assert_equal "/received-emails?domain=acme.com", received_list_path(domain: "acme.com")
+    assert_equal "/received-emails?in_reply_to_email=msg_1", received_list_path(in_reply_to_email: "msg_1")
+    assert_equal "/received-emails?to=support%2Bbilling%40acme.com", received_list_path(to: "support+billing@acme.com")
+    assert_equal "/received-emails?from=ada%2Bx%40example.com", received_list_path(from: "ada+x@example.com")
+    assert_equal(
+      "/received-emails?received_after=2026-12-01&received_before=2026-12-02",
+      received_list_path(received_after: "2026-12-01", received_before: "2026-12-02")
+    )
+  end
+
+  def test_received_emails_list_date_bounds
+    assert_equal(
+      "/received-emails?received_after=2026-12-01T09%3A30%3A00%2B01%3A00&received_before=2026-12-08",
+      received_list_path(received_after: Time.new(2026, 12, 1, 9, 30, 0, "+01:00"), received_before: Date.new(2026, 12, 8))
+    )
+  end
+
+  def test_received_emails_get_encodes_the_id
+    sent = []
+    result = received_client(sent, response: { "received_email" => { "id" => "inb_a/b" } }).received_emails.get("inb_a/b")
+
+    assert_equal "inb_a/b", result["received_email"]["id"]
+    assert_equal({ method: "GET", path: "/received-emails/inb_a%2Fb", body: nil }, sent[0])
+  end
+
+  def test_received_emails_retry_forward
+    sent = []
+    result = received_client(sent, response: { "ok" => true }).received_emails.retry_forward("inb_1")
+
+    assert_equal({ "ok" => true }, result)
+    assert_equal({ method: "POST", path: "/received-emails/inb_1/forward/retry", body: nil }, sent[0])
+  end
+
+  def test_received_emails_list_validation_error_raises
+    client = Groundmail::Client.new(
+      "gm_test_key",
+      transport: lambda do |_method, _path, _body, _headers|
+        raise Groundmail::Error.from_response(
+          400, { "error" => { "message" => "received_after must be an ISO 8601 date", "code" => "validation_error" } }
+        )
+      end
+    )
+
+    error = assert_raises(Groundmail::Error) { client.received_emails.list(received_after: "yesterday") }
+    assert_equal 400, error.status
+    assert_equal "validation_error", error.error_code
   end
 end

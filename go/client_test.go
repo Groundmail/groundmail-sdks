@@ -282,3 +282,122 @@ func TestOtherListsDereferencePointerParams(t *testing.T) {
 	}
 	assertURIs(t, *uris, "/domains?inbound_enabled=true&limit=3", "/domains")
 }
+
+// receivedRequests records the method and raw request target of every request.
+func receivedRequests(t *testing.T, response map[string]any) (*groundmail.Client, *[]string) {
+	t.Helper()
+	requests := []string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.RequestURI)
+		_ = json.NewEncoder(w).Encode(response)
+	}))
+	t.Cleanup(server.Close)
+	client, err := groundmail.NewClient("gm_test", server.URL, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client, &requests
+}
+
+func TestReceivedEmailsListWithoutFilters(t *testing.T) {
+	client, requests := receivedRequests(t, map[string]any{"received_emails": []any{}})
+	limit := 10
+	for _, call := range []func() (map[string]any, error){
+		func() (map[string]any, error) { return client.ReceivedEmails.List(nil, "") },
+		func() (map[string]any, error) { return client.ReceivedEmails.List(&limit, "c_1") },
+		func() (map[string]any, error) {
+			return client.ReceivedEmails.ListWithOptions(groundmail.ReceivedEmailListOptions{})
+		},
+	} {
+		if _, err := call(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertURIs(t, *requests,
+		"GET /received-emails",
+		"GET /received-emails?cursor=c_1&limit=10",
+		"GET /received-emails",
+	)
+}
+
+func TestReceivedEmailsListWithOptionsMapsEachFilter(t *testing.T) {
+	client, requests := receivedRequests(t, map[string]any{"received_emails": []any{}})
+	for _, opts := range []groundmail.ReceivedEmailListOptions{
+		{Domain: "acme.com"},
+		{InReplyToEmail: "msg_1"},
+		{To: "support+billing@acme.com"},
+		{From: "ada+x@example.com"},
+	} {
+		if _, err := client.ReceivedEmails.ListWithOptions(opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertURIs(t, *requests,
+		"GET /received-emails?domain=acme.com",
+		"GET /received-emails?in_reply_to_email=msg_1",
+		"GET /received-emails?to=support%2Bbilling%40acme.com",
+		"GET /received-emails?from=ada%2Bx%40example.com",
+	)
+}
+
+// A +01:00 time is sent as the same instant in UTC, so no offset reaches the query.
+func TestReceivedEmailsListWithOptionsDateBounds(t *testing.T) {
+	client, requests := receivedRequests(t, map[string]any{"received_emails": []any{}})
+	after := time.Date(2026, 12, 1, 9, 30, 0, 0, time.FixedZone("CET", 3600))
+	before := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	opts := groundmail.ReceivedEmailListOptions{ReceivedAfter: &after, ReceivedBefore: &before}
+	if _, err := client.ReceivedEmails.ListWithOptions(opts); err != nil {
+		t.Fatal(err)
+	}
+	assertURIs(t, *requests,
+		"GET /received-emails?received_after=2026-12-01T08%3A30%3A00Z&received_before=2026-12-08T00%3A00%3A00Z",
+	)
+}
+
+func TestReceivedEmailsGetEncodesTheID(t *testing.T) {
+	client, requests := receivedRequests(t, map[string]any{"received_email": map[string]any{"id": "inb_a/b"}})
+	result, err := client.ReceivedEmails.Get("inb_a/b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if email, _ := result["received_email"].(map[string]any); email["id"] != "inb_a/b" {
+		t.Fatalf("unexpected result: %#v", result)
+	}
+	assertURIs(t, *requests, "GET /received-emails/inb_a%2Fb")
+}
+
+func TestReceivedEmailsRetryForward(t *testing.T) {
+	client, requests := receivedRequests(t, map[string]any{"ok": true})
+	result, err := client.ReceivedEmails.RetryForward("inb_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result["ok"] != true {
+		t.Fatalf("unexpected result: %#v", result)
+	}
+	assertURIs(t, *requests, "POST /received-emails/inb_1/forward/retry")
+}
+
+func TestReceivedEmailsListValidationError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{
+			"message": "received_after must be an ISO 8601 date",
+			"code":    "validation_error",
+		}})
+	}))
+	defer server.Close()
+	client, err := groundmail.NewClient("gm_test", server.URL, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = client.ReceivedEmails.List(nil, "")
+	apiErr, ok := err.(*groundmail.Error)
+	if !ok {
+		t.Fatalf("expected *groundmail.Error, got %T", err)
+	}
+	if apiErr.Status != http.StatusBadRequest || apiErr.Code != "validation_error" {
+		t.Fatalf("unexpected error: %#v", apiErr)
+	}
+}

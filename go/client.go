@@ -16,7 +16,7 @@ import (
 const DefaultAPIBaseURL = "https://api.groundmail.dev"
 
 // Version is this SDK's release. Go tags follow the Python package's version.
-const Version = "0.11.0"
+const Version = "0.16.0"
 
 // userAgent tells our SDK from a plain HTTP call.
 var userAgent = "groundmail-go/" + Version + " go/" + strings.TrimPrefix(runtime.Version(), "go")
@@ -26,11 +26,13 @@ type Client struct {
 	BaseURL    string
 	HTTPClient *http.Client
 
-	Emails       EmailsService
-	Domains      DomainsService
-	Webhooks     WebhooksService
-	Templates    TemplatesService
-	Suppressions SuppressionsService
+	Emails         EmailsService
+	ReceivedEmails ReceivedEmailsService
+	Domains        DomainsService
+	Webhooks       WebhooksService
+	Templates      TemplatesService
+	Suppressions   SuppressionsService
+	Mailboxes      MailboxesService
 }
 
 func New(apiKey string) (*Client, error) {
@@ -50,10 +52,16 @@ func NewClient(apiKey, baseURL string, httpClient *http.Client) (*Client, error)
 		HTTPClient: httpClient,
 	}
 	c.Emails = EmailsService{client: c}
+	c.ReceivedEmails = ReceivedEmailsService{client: c}
 	c.Domains = DomainsService{client: c}
 	c.Webhooks = WebhooksService{client: c}
 	c.Templates = TemplatesService{client: c}
 	c.Suppressions = SuppressionsService{client: c}
+	c.Mailboxes = MailboxesService{
+		client:   c,
+		Messages: MailboxMessagesService{client: c},
+		Threads:  MailboxThreadsService{client: c},
+	}
 	return c, nil
 }
 
@@ -277,6 +285,62 @@ func (s EmailsService) Insights(window string) (map[string]any, error) {
 		window = "30d"
 	}
 	return s.client.Request(http.MethodGet, "/deliverability"+queryString(map[string]any{"window": window}), nil, nil)
+}
+
+type ReceivedEmailsService struct{ client *Client }
+
+func (s ReceivedEmailsService) List(limit *int, cursor string) (map[string]any, error) {
+	return s.ListWithOptions(ReceivedEmailListOptions{Limit: limit, Cursor: cursor})
+}
+
+// ReceivedEmailListOptions filters ReceivedEmailsService.ListWithOptions. Every
+// filter combines with the others (AND); a zero value leaves that filter out.
+type ReceivedEmailListOptions struct {
+	// Limit is 1–100 (default 25).
+	Limit *int
+	// Cursor is the previous page's "next_cursor". Pass the same filters with it.
+	Cursor string
+	// Domain is a receiving domain, such as "acme.com".
+	Domain string
+	// InReplyToEmail is the id of a sent email the message replies to.
+	InReplyToEmail string
+	// To matches received emails with this bare address among their recipients.
+	To string
+	// From matches the sender's bare address.
+	From string
+	// ReceivedAfter is inclusive and ReceivedBefore exclusive.
+	ReceivedAfter  *time.Time
+	ReceivedBefore *time.Time
+}
+
+// ListWithOptions lists received emails, newest first, filtered by opts. Times are
+// sent as RFC 3339 in UTC.
+func (s ReceivedEmailsService) ListWithOptions(opts ReceivedEmailListOptions) (map[string]any, error) {
+	values := url.Values{}
+	if opts.Limit != nil {
+		values.Set("limit", strconv.Itoa(*opts.Limit))
+	}
+	setIfNotEmpty(values, "cursor", opts.Cursor)
+	setIfNotEmpty(values, "domain", opts.Domain)
+	setIfNotEmpty(values, "in_reply_to_email", opts.InReplyToEmail)
+	setIfNotEmpty(values, "to", opts.To)
+	setIfNotEmpty(values, "from", opts.From)
+	if opts.ReceivedAfter != nil {
+		values.Set("received_after", opts.ReceivedAfter.UTC().Format(time.RFC3339Nano))
+	}
+	if opts.ReceivedBefore != nil {
+		values.Set("received_before", opts.ReceivedBefore.UTC().Format(time.RFC3339Nano))
+	}
+	return s.client.Request(http.MethodGet, "/received-emails"+encodeQuery(values), nil, nil)
+}
+
+func (s ReceivedEmailsService) Get(id string) (map[string]any, error) {
+	return s.client.Request(http.MethodGet, "/received-emails/"+url.PathEscape(id), nil, nil)
+}
+
+// RetryForward sends a routed email to its route's URL or forwarding address again.
+func (s ReceivedEmailsService) RetryForward(id string) (map[string]any, error) {
+	return s.client.Request(http.MethodPost, "/received-emails/"+url.PathEscape(id)+"/forward/retry", nil, nil)
 }
 
 type DomainsService struct{ client *Client }

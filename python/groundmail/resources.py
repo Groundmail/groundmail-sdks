@@ -2,8 +2,15 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from typing import Any
+from urllib.parse import quote
 
 from groundmail.http import HttpClient
+from groundmail.webhooks import DEFAULT_TOLERANCE_SECONDS, verify_webhook_signature
+
+
+def _path_segment(value: str) -> str:
+    """Encodes an id for one path segment, so `inb_a/b` stays one segment (`inb_a%2Fb`)."""
+    return quote(value, safe="")
 
 
 def _iso_bound(name: str, value: str | date | datetime | None) -> str | None:
@@ -99,6 +106,51 @@ class EmailsResource:
         return self._http.request("GET", f"/deliverability{self._http.query({'window': window})}")
 
 
+class ReceivedEmailsResource:
+    def __init__(self, http: HttpClient) -> None:
+        self._http = http
+
+    def list(
+        self,
+        *,
+        limit: int | None = None,
+        cursor: str | None = None,
+        domain: str | None = None,
+        in_reply_to_email: str | None = None,
+        to: str | None = None,
+        from_: str | None = None,
+        received_after: str | date | datetime | None = None,
+        received_before: str | date | datetime | None = None,
+    ) -> dict[str, Any]:
+        """Lists received emails, newest first, optionally filtered.
+
+        Filters combine with AND. `domain` is a receiving domain, `in_reply_to_email`
+        the id of a sent email the message replies to, `to` a recipient address and
+        `from_` the sender address (sent as `from`). `received_after` (inclusive) and
+        `received_before` (exclusive) take an ISO 8601 string, a `date` (midnight UTC)
+        or a `datetime` with a timezone; a naive `datetime` raises `ValueError`, since
+        the API refuses a time without an offset.
+        """
+        params = {
+            "limit": limit,
+            "cursor": cursor,
+            "domain": domain,
+            "in_reply_to_email": in_reply_to_email,
+            "to": to,
+            "from": from_,
+            "received_after": _iso_bound("received_after", received_after),
+            "received_before": _iso_bound("received_before", received_before),
+        }
+        return self._http.request("GET", f"/received-emails{self._http.query(params)}")
+
+    def get(self, received_email_id: str) -> dict[str, Any]:
+        return self._http.request("GET", f"/received-emails/{_path_segment(received_email_id)}")
+
+    def retry_forward(self, received_email_id: str) -> dict[str, Any]:
+        """Sends a routed email to its route's URL or forwarding address again."""
+        return self._http.request("POST", f"/received-emails/{_path_segment(received_email_id)}/forward/retry")
+
+
 class DomainsResource:
     def __init__(self, http: HttpClient) -> None:
         self._http = http
@@ -167,6 +219,17 @@ class WebhooksResource:
 
     def delete(self, webhook_id: str) -> dict[str, Any]:
         return self._http.request("DELETE", f"/webhooks/{webhook_id}")
+
+    def verify(
+        self,
+        secret: str,
+        payload: str | bytes,
+        header: str | None,
+        tolerance: int = DEFAULT_TOLERANCE_SECONDS,
+        now: int | None = None,
+    ) -> bool:
+        """Check a ``Groundmail-Signature`` header against the raw body; see ``verify_webhook_signature``."""
+        return verify_webhook_signature(secret, payload, header, tolerance=tolerance, now=now)
 
 
 class TemplatesResource:

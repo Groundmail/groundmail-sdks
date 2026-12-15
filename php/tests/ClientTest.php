@@ -252,4 +252,90 @@ final class ClientTest extends TestCase
 
         self::assertSame('/domains?inbound_enabled=true', $paths[0]);
     }
+
+    /**
+     * @param list<array{method: string, path: string, body: ?array<string, mixed>}> $sent
+     * @param array<string, mixed> $response
+     */
+    private function receivedClient(array &$sent, array $response = ['received_emails' => []]): Client
+    {
+        return new Client(
+            'gm_test_key',
+            transport: function (string $method, string $path, ?array $body) use (&$sent, $response): array {
+                $sent[] = ['method' => $method, 'path' => $path, 'body' => $body];
+
+                return $response;
+            },
+        );
+    }
+
+    public function testReceivedEmailsListWithoutFilters(): void
+    {
+        $sent = [];
+        $client = $this->receivedClient($sent);
+        $client->receivedEmails->list();
+        $client->receivedEmails->list(10, 'c_1');
+
+        self::assertSame('GET', $sent[0]['method']);
+        self::assertSame('/received-emails', $sent[0]['path']);
+        self::assertSame('/received-emails?limit=10&cursor=c_1', $sent[1]['path']);
+    }
+
+    public function testReceivedEmailsListMapsEachFilter(): void
+    {
+        $sent = [];
+        $client = $this->receivedClient($sent);
+        $client->receivedEmails->list(domain: 'acme.com');
+        $client->receivedEmails->list(inReplyToEmail: 'msg_1');
+        $client->receivedEmails->list(to: 'support+billing@acme.com');
+        $client->receivedEmails->list(from: 'ada+x@example.com');
+        $client->receivedEmails->list(receivedAfter: '2026-12-01T09:30:00+01:00', receivedBefore: '2026-12-08');
+
+        self::assertSame([
+            '/received-emails?domain=acme.com',
+            '/received-emails?in_reply_to_email=msg_1',
+            '/received-emails?to=support%2Bbilling%40acme.com',
+            '/received-emails?from=ada%2Bx%40example.com',
+            '/received-emails?received_after=2026-12-01T09%3A30%3A00%2B01%3A00&received_before=2026-12-08',
+        ], array_column($sent, 'path'));
+    }
+
+    public function testReceivedEmailsGetEncodesTheId(): void
+    {
+        $sent = [];
+        $result = $this->receivedClient($sent, ['received_email' => ['id' => 'inb_a/b']])->receivedEmails->get('inb_a/b');
+
+        self::assertSame(['received_email' => ['id' => 'inb_a/b']], $result);
+        self::assertSame(['method' => 'GET', 'path' => '/received-emails/inb_a%2Fb', 'body' => null], $sent[0]);
+    }
+
+    public function testReceivedEmailsRetryForward(): void
+    {
+        $sent = [];
+        $result = $this->receivedClient($sent, ['ok' => true])->receivedEmails->retryForward('inb_1');
+
+        self::assertSame(['ok' => true], $result);
+        self::assertSame(['method' => 'POST', 'path' => '/received-emails/inb_1/forward/retry', 'body' => null], $sent[0]);
+    }
+
+    public function testReceivedEmailsListValidationErrorRaises(): void
+    {
+        $client = new Client(
+            'gm_test_key',
+            transport: function (): array {
+                throw GroundmailError::fromResponse(400, ['error' => [
+                    'message' => 'received_after must be an ISO 8601 date',
+                    'code' => 'validation_error',
+                ]]);
+            },
+        );
+
+        try {
+            $client->receivedEmails->list(receivedAfter: 'yesterday');
+            self::fail('Expected a GroundmailError');
+        } catch (GroundmailError $error) {
+            self::assertSame(400, $error->status);
+            self::assertSame('validation_error', $error->errorCode);
+        }
+    }
 }

@@ -9,10 +9,12 @@ final class Client
     private readonly HttpClient $http;
 
     public readonly EmailsResource $emails;
+    public readonly ReceivedEmailsResource $receivedEmails;
     public readonly DomainsResource $domains;
     public readonly WebhooksResource $webhooks;
     public readonly TemplatesResource $templates;
     public readonly SuppressionsResource $suppressions;
+    public readonly MailboxesResource $mailboxes;
 
     /** @param callable(string, string, ?array<string, mixed>, array<string, string>): array<string, mixed>|null $transport */
     public function __construct(
@@ -22,10 +24,12 @@ final class Client
     ) {
         $this->http = new HttpClient($apiKey, $baseUrl, $transport);
         $this->emails = new EmailsResource($this->http);
+        $this->receivedEmails = new ReceivedEmailsResource($this->http);
         $this->domains = new DomainsResource($this->http);
         $this->webhooks = new WebhooksResource($this->http);
         $this->templates = new TemplatesResource($this->http);
         $this->suppressions = new SuppressionsResource($this->http);
+        $this->mailboxes = new MailboxesResource($this->http);
     }
 
     /**

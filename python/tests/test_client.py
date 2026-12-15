@@ -207,3 +207,96 @@ def test_other_list_bool_params_are_lowercase(client: Groundmail) -> None:
     with patch("urllib.request.urlopen", return_value=_response()) as urlopen:
         client.domains.list(inbound_enabled=True)
     assert urlopen.call_args.args[0].full_url == "https://api.example.com/domains?inbound_enabled=true"
+
+
+def _received_url(client: Groundmail, **params: object) -> str:
+    with patch("urllib.request.urlopen", return_value=_response(b'{"received_emails": []}')) as urlopen:
+        client.received_emails.list(**params)  # type: ignore[arg-type]
+    request = urlopen.call_args.args[0]
+    assert request.method == "GET"
+    return request.full_url
+
+
+def test_received_emails_list_without_filters(client: Groundmail) -> None:
+    assert _received_url(client) == "https://api.example.com/received-emails"
+    assert (
+        _received_url(client, limit=10, cursor="c_1")
+        == "https://api.example.com/received-emails?limit=10&cursor=c_1"
+    )
+
+
+def test_received_emails_list_maps_each_filter(client: Groundmail) -> None:
+    assert _received_url(client, domain="acme.com") == "https://api.example.com/received-emails?domain=acme.com"
+    assert (
+        _received_url(client, in_reply_to_email="msg_1")
+        == "https://api.example.com/received-emails?in_reply_to_email=msg_1"
+    )
+    assert (
+        _received_url(client, to="support+billing@acme.com")
+        == "https://api.example.com/received-emails?to=support%2Bbilling%40acme.com"
+    )
+    assert (
+        _received_url(client, from_="ada+x@example.com")
+        == "https://api.example.com/received-emails?from=ada%2Bx%40example.com"
+    )
+    assert (
+        _received_url(client, received_after="2026-12-01", received_before="2026-12-02")
+        == "https://api.example.com/received-emails?received_after=2026-12-01&received_before=2026-12-02"
+    )
+
+
+def test_received_emails_list_date_bounds(client: Groundmail) -> None:
+    from datetime import date, datetime, timedelta, timezone
+
+    url = _received_url(
+        client,
+        received_after=datetime(2026, 12, 1, 9, 30, tzinfo=timezone(timedelta(hours=1))),
+        received_before=date(2026, 12, 8),
+    )
+    assert url == (
+        "https://api.example.com/received-emails?received_after=2026-12-01T09%3A30%3A00%2B01%3A00"
+        "&received_before=2026-12-08"
+    )
+
+
+@pytest.mark.parametrize("name", ["received_after", "received_before"])
+def test_received_emails_list_rejects_a_naive_datetime(client: Groundmail, name: str) -> None:
+    from datetime import datetime
+
+    with patch("urllib.request.urlopen") as urlopen:
+        with pytest.raises(ValueError, match=name):
+            client.received_emails.list(**{name: datetime(2026, 12, 1, 9, 30)})  # type: ignore[arg-type]
+    urlopen.assert_not_called()
+
+
+def test_received_emails_get_encodes_the_id(client: Groundmail) -> None:
+    body = {"received_email": {"id": "inb_a/b"}}
+    with patch("urllib.request.urlopen", return_value=_response(json.dumps(body).encode())) as urlopen:
+        result = client.received_emails.get("inb_a/b")
+    assert result == body
+    request = urlopen.call_args.args[0]
+    assert request.method == "GET"
+    assert request.full_url == "https://api.example.com/received-emails/inb_a%2Fb"
+
+
+def test_received_emails_retry_forward(client: Groundmail) -> None:
+    with patch("urllib.request.urlopen", return_value=_response(b'{"ok": true}')) as urlopen:
+        result = client.received_emails.retry_forward("inb_1")
+    assert result == {"ok": True}
+    request = urlopen.call_args.args[0]
+    assert request.method == "POST"
+    assert request.full_url == "https://api.example.com/received-emails/inb_1/forward/retry"
+
+
+def test_received_emails_list_validation_error_raises(client: Groundmail) -> None:
+    import io
+    import urllib.error
+
+    payload = b'{"error": {"message": "received_after must be an ISO 8601 date", "code": "validation_error"}}'
+    error = urllib.error.HTTPError(
+        "https://api.example.com/received-emails", 400, "Bad Request", {}, io.BytesIO(payload)
+    )
+    with patch("urllib.request.urlopen", side_effect=error), pytest.raises(GroundmailError) as exc:
+        client.received_emails.list(received_after="yesterday")
+    assert exc.value.status == 400
+    assert exc.value.code == "validation_error"

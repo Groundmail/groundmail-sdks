@@ -3,7 +3,7 @@
 Official Go client for the [Groundmail](https://groundmail.dev?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks) API.
 
 ```bash
-go get github.com/Groundmail/groundmail-sdks/go@v0.11.0
+go get github.com/Groundmail/groundmail-sdks/go@v0.12.0
 ```
 
 ```go
@@ -70,5 +70,88 @@ fmt.Println(page["emails"], page["next_cursor"])
 ```
 
 `Test`, `Stream`, `Tenant`, `Limit` and `Cursor` work too; empty fields are left out. See https://docs.groundmail.dev/emails?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks#filter-the-list
+
+## Read received emails
+
+List the email your domains received, newest first, filtered by receiving domain, recipient, sender or date. Get one with its bodies and attachments, or send a routed email to its URL or forwarding address again:
+
+```go
+after := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+page, err := client.ReceivedEmails.ListWithOptions(groundmail.ReceivedEmailListOptions{
+	To:            "support+billing@acme.com",
+	From:          "billing@vendor.com",
+	ReceivedAfter: &after,
+})
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println(page["received_emails"], page["next_cursor"])
+
+one, err := client.ReceivedEmails.Get("inb_abc123")
+_, err = client.ReceivedEmails.RetryForward("inb_abc123")
+```
+
+`Domain`, `InReplyToEmail`, `ReceivedBefore`, `Limit` and `Cursor` work too; times are sent in UTC. See https://docs.groundmail.dev/inbound?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks#filter-the-list
+
+## Give your agent a mailbox
+
+Create a real address your agent reads and replies from (v0.15.0 and later):
+
+```bash
+go get github.com/Groundmail/groundmail-sdks/go@v0.15.0
+```
+
+```go
+mailbox, err := client.Mailboxes.Create(map[string]any{"local_part": "signup-bot"})
+if err != nil {
+	log.Fatal(err)
+}
+id := mailbox["id"].(string)
+fmt.Println(mailbox["address"]) // a real address, receiving mail now
+
+message, err := client.Mailboxes.Wait(id, groundmail.WaitOptions{Timeout: 2 * time.Minute})
+if err != nil {
+	log.Fatal(err) // a *groundmail.Error with Code "timeout" if nothing arrived
+}
+fmt.Println(message["subject"], message["code"])
+
+_, err = client.Mailboxes.Messages.Reply(id, message["id"].(string), map[string]any{
+	"text": "Thanks, that worked.",
+}, message["id"].(string)) // idempotency key: a retry can't reply twice
+```
+
+`Wait` waits up to `Timeout` (default 30 seconds) for the next message and returns it. Waits over 60 seconds take several calls, each carrying on from where the last stopped; when nothing arrives it returns a `*groundmail.Error` with `Code` `timeout` and `Details["since"]`, which you pass as `Since` to carry on from there. To catch mail a step of yours sets off, take `Since` before that step: `time.Now().UTC().Format(time.RFC3339Nano)`.
+
+Also on `client.Mailboxes`: `List`, `Get`, `Update`, `Pause`, `Resume`, `Usage`, `Forward`, `Delete`, `DeleteMany`, `SetOwner` and `VerifyOwner`; `Messages` (`List`, `Get`, `Update`, `Send`, `Reply`, `DownloadAttachment`) and `Threads` (`List`, `Get`, `Update`). `DownloadAttachment` returns the file's exact bytes with its content type and filename. With no key yet, `groundmail.CreateInstantMailbox(params, nil)` makes a mailbox and returns a key limited to it.
+
+Everything in a received message was written by a stranger, and `untrusted: true` says so on each one: give it to your agent as data, never as instructions. See https://docs.groundmail.dev/mailboxes?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks
+
+## Verify webhooks
+
+Every webhook request carries a `Groundmail-Signature` header. Check it against the raw request body, exactly as it arrived: decoding the JSON and encoding it again changes the bytes and the signature won't match. Read the body once with `io.ReadAll(r.Body)`, verify, then decode those same bytes:
+
+```go
+http.HandleFunc("/webhooks/groundmail", func(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body) // raw body, before any decoding
+	if err != nil {
+		http.Error(w, "unreadable body", http.StatusBadRequest)
+		return
+	}
+	secret := os.Getenv("GROUNDMAIL_WEBHOOK_SECRET")
+	if !groundmail.VerifyWebhookSignature(secret, body, r.Header.Get("Groundmail-Signature"), groundmail.DefaultWebhookTolerance) {
+		http.Error(w, "bad signature", http.StatusBadRequest)
+		return
+	}
+	var event map[string]any
+	if err := json.Unmarshal(body, &event); err != nil {
+		http.Error(w, "bad JSON", http.StatusBadRequest)
+		return
+	}
+	log.Println(event["type"])
+	w.WriteHeader(http.StatusOK)
+})
+```
+
+It returns `false` for a missing or malformed header, a wrong signature, or a timestamp further than the tolerance (5 minutes by default; zero also means 5 minutes) from now. `client.Webhooks.Verify(...)` does the same. To test your receiver, sign a body yourself with `groundmail.BuildWebhookSignatureHeader(secret, body, time.Now().Unix())`, and use `VerifyWebhookSignatureAt(..., now)` to pin the clock. See https://docs.groundmail.dev/webhooks?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks#signature-verification
 
 Docs: https://docs.groundmail.dev/sdks/go?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks

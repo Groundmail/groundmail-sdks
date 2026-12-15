@@ -162,6 +162,62 @@ final class EmailsResource
     }
 }
 
+final class ReceivedEmailsResource
+{
+    public function __construct(private readonly HttpClient $http)
+    {
+    }
+
+    /**
+     * Lists received emails, newest first. Filters combine with AND. `$domain` is a
+     * receiving domain, `$inReplyToEmail` the id of a sent email the message replies
+     * to, `$to` a recipient address and `$from` the sender address.
+     * `$receivedAfter` (inclusive) and `$receivedBefore` (exclusive) are ISO 8601:
+     * a date (`2026-12-01`, midnight UTC) or a date-time with `Z` or an offset.
+     *
+     * @return array<string, mixed>
+     */
+    public function list(
+        ?int $limit = null,
+        ?string $cursor = null,
+        ?string $domain = null,
+        ?string $inReplyToEmail = null,
+        ?string $to = null,
+        ?string $from = null,
+        ?string $receivedAfter = null,
+        ?string $receivedBefore = null,
+    ): array {
+        return $this->http->request('GET', '/received-emails'.$this->http->query([
+            'limit' => $limit,
+            'cursor' => $cursor,
+            'domain' => $domain,
+            'in_reply_to_email' => $inReplyToEmail,
+            'to' => $to,
+            'from' => $from,
+            'received_after' => $receivedAfter,
+            'received_before' => $receivedBefore,
+        ]));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function get(string $receivedEmailId): array
+    {
+        return $this->http->request('GET', '/received-emails/'.rawurlencode($receivedEmailId));
+    }
+
+    /**
+     * Sends a routed email to its route's URL or forwarding address again.
+     *
+     * @return array<string, mixed>
+     */
+    public function retryForward(string $receivedEmailId): array
+    {
+        return $this->http->request('POST', '/received-emails/'.rawurlencode($receivedEmailId).'/forward/retry');
+    }
+}
+
 final class DomainsResource
 {
     public function __construct(private readonly HttpClient $http)
@@ -294,6 +350,17 @@ final class WebhooksResource
     public function delete(string $webhookId): array
     {
         return $this->http->request('DELETE', '/webhooks/'.rawurlencode($webhookId));
+    }
+
+    /** Checks a `Groundmail-Signature` header against the raw request body; see Webhooks::verifySignature(). */
+    public function verify(
+        string $secret,
+        string $payload,
+        ?string $header,
+        int $tolerance = Webhooks::DEFAULT_TOLERANCE,
+        ?int $now = null,
+    ): bool {
+        return Webhooks::verifySignature($secret, $payload, $header, $tolerance, $now);
     }
 }
 
