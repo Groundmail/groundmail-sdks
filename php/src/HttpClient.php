@@ -7,7 +7,7 @@ namespace Groundmail;
 final class HttpClient
 {
     public const DEFAULT_API_BASE_URL = 'https://api.groundmail.dev';
-    public const VERSION = '0.12.0';
+    public const VERSION = '0.13.0';
 
     /** False only for the keyless client `unauthenticated()` builds: no Authorization header is sent. */
     private bool $sendsApiKey = true;
@@ -17,6 +17,8 @@ final class HttpClient
      * and headers, and returns the decoded JSON response. Calls with options (a
      * per-request `timeout`, or `raw` for downloads) pass them as a fifth argument; a
      * `raw` call returns `['content' => <bytes>, 'headers' => [<name> => <value>]]`.
+     * A call with a body that isn't a PHP array (a CSV upload, JSON encoded a particular
+     * way) passes `null` as the JSON body and the exact bytes as the `body` option.
      *
      * @param callable(string, string, ?array<string, mixed>, array<string, string>): array<string, mixed>|null $transport
      */
@@ -73,12 +75,32 @@ final class HttpClient
         };
         [$status, $raw] = $this->exchange($method, $path, $payload, $requestHeaders, $timeout);
 
-        $parsed = self::decodeJson($raw);
-        if ($status >= 400) {
-            throw GroundmailError::fromResponse($status, $parsed);
+        return self::jsonOrError($status, $raw);
+    }
+
+    /**
+     * Sends `$body` byte for byte with `$contentType`, and returns the decoded JSON
+     * response (`[]` when empty). For bodies that aren't a PHP array, such as a CSV file,
+     * or JSON already encoded a particular way. Auth, headers and error mapping are the
+     * same as `request()`.
+     *
+     * @param array<string, string> $headers
+     *
+     * @return array<string, mixed>
+     */
+    public function requestRaw(string $method, string $path, string $body, string $contentType, array $headers = [], ?float $timeout = null): array
+    {
+        $requestHeaders = $this->headers(['Content-Type' => $contentType] + $headers);
+
+        if ($this->transport !== null) {
+            $options = ['body' => $body] + ($timeout === null ? [] : ['timeout' => $timeout]);
+
+            return ($this->transport)($method, $path, null, $requestHeaders, $options);
         }
 
-        return $parsed;
+        [$status, $raw] = $this->exchange($method, $path, $body, $requestHeaders, $timeout);
+
+        return self::jsonOrError($status, $raw);
     }
 
     /**
@@ -192,6 +214,21 @@ final class HttpClient
         $lines = $http_response_header ?? [];
 
         return [$this->responseStatus($lines), $raw, self::responseHeaders($lines)];
+    }
+
+    /**
+     * The decoded JSON body, or the `GroundmailError` it describes when the status is 400 or above.
+     *
+     * @return array<string, mixed>
+     */
+    private static function jsonOrError(int $status, string $raw): array
+    {
+        $parsed = self::decodeJson($raw);
+        if ($status >= 400) {
+            throw GroundmailError::fromResponse($status, $parsed);
+        }
+
+        return $parsed;
     }
 
     /** @return array<string, mixed> */

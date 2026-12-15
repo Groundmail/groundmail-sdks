@@ -12,6 +12,7 @@ from groundmail.mailboxes import (
     MailboxThreadsResource,
     create_instant_mailbox,
 )
+from groundmail.tenants import TenantDomainsResource, TenantsResource
 from groundmail.webhooks import build_signature_header, sign_webhook_payload, verify_webhook_signature
 
 __all__ = [
@@ -26,6 +27,8 @@ __all__ = [
     "MailboxThreadsResource",
     "MailboxesResource",
     "RawResponse",
+    "TenantDomainsResource",
+    "TenantsResource",
     "build_signature_header",
     "create_instant_mailbox",
     "sign_webhook_payload",

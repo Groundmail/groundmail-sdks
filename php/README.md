@@ -139,6 +139,36 @@ $tx->mailboxes->deleteMany([$mailbox['id'], 'old-bot@agents.groundmailbox.com'])
 
 `update`, `usage`, `forward`, `delete`, `setOwner` and `verifyOwner` work too. No account yet? `Groundmail\MailboxesResource::createInstantMailbox()` returns a mailbox and a key limited to it. See https://docs.groundmail.dev/mailboxes?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks
 
+## Sync contacts to a list
+
+Add each person who signs up to your contacts and to a list, so your broadcasts reach them:
+
+```php
+$tx->contacts->create($user->email, 'signup_form', [ // where they agreed to get email from you
+    'first_name' => $user->name,
+    'external_id' => (string) $user->id,
+    'attributes' => ['plan' => 'free'],
+]);
+$tx->lists->addContacts('newsletter', emails: [$user->email]);
+```
+
+`contacts->create` adds the contact, or updates the one with that address: fields you leave out keep their values, and `attributes` are merged. Name a list by its id or its `key`, which is made from its name: `$tx->lists->create('Newsletter')` gives `newsletter`.
+
+Bring in existing users up to 1,000 at a time, or upload a CSV file:
+
+```php
+$result = $tx->contacts->batch(
+    array_map(fn ($u) => ['email' => $u->email, 'first_name' => $u->name, 'external_id' => (string) $u->id], $users),
+    'signup_form',
+);
+echo $result['created'], ' ', $result['updated'], ' ', count($result['errors']), PHP_EOL; // rows left out, by index
+
+$started = $tx->contacts->imports->create(fopen('users.csv', 'rb'), 'signup_form', list: 'newsletter');
+echo $tx->contacts->imports->get($started['id'])['status'], PHP_EOL; // queued, running, then succeeded
+```
+
+`$tx->contacts` also has `list` (filter by `email`, `externalId` or `list`), `get`, `update` and `remove`; `$tx->lists` has `list`, `get`, `update`, `remove`, `listContacts` and `removeContact`. See https://docs.groundmail.dev/contacts?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks
+
 ## Verify webhooks
 
 Every webhook request carries a `Groundmail-Signature` header. Check it against the raw request body, exactly as it arrived: decoding the JSON and encoding it again changes the bytes and the signature won't match. In Laravel that's `$request->getContent()` (in `routes/api.php`, so CSRF protection doesn't refuse the request):

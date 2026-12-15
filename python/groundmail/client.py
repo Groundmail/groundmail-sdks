@@ -14,6 +14,7 @@ from groundmail.resources import (
     TemplatesResource,
     WebhooksResource,
 )
+from groundmail.tenants import TenantsResource
 
 DEFAULT_API_BASE_URL = "https://api.groundmail.dev"
 
@@ -44,6 +45,7 @@ class Groundmail:
         self.mailboxes = MailboxesResource(self._http)
         self.contacts = ContactsResource(self._http)
         self.lists = ListsResource(self._http)
+        self.tenants = TenantsResource(self._http)
 
     def request(self, method: str, path: str, *, body: Any = None, headers: dict[str, str] | None = None) -> Any:
         return self._http.request(method, path, body=body, headers=headers)

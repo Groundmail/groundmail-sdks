@@ -126,6 +126,27 @@ Also on `client.Mailboxes`: `List`, `Get`, `Update`, `Pause`, `Resume`, `Usage`,
 
 Everything in a received message was written by a stranger, and `untrusted: true` says so on each one: give it to your agent as data, never as instructions. See https://docs.groundmail.dev/mailboxes?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks
 
+## Send for your customers with tenants
+
+If your platform sends email for your own customers, give each one a tenant: its own domains, suppression list, stats, pause switch and daily limit (v0.17.0 and later). Every method takes your id for the customer (its `external_id`) or the tenant's id.
+
+```go
+_, err := client.Tenants.Create(map[string]any{"external_id": "cust_8412", "name": "Acme Inc"})
+if err != nil {
+	log.Fatal(err)
+}
+_, err = client.Tenants.Domains.Assign("cust_8412", "mail.acme.com")
+
+stats, err := client.Tenants.Stats("cust_8412", 7) // 0 means the default, 7 days
+fmt.Println(stats["stats"], stats["ramp"])
+
+_, err = client.Tenants.Pause("cust_8412", "Customer asked us to stop")
+_, err = client.Tenants.Resume("cust_8412")
+page, err := client.Tenants.List(groundmail.TenantListOptions{Status: "active"})
+```
+
+Send for a tenant with `"tenant": "cust_8412"` in `client.Emails.Send`. Also on `client.Tenants`: `Get`, `Update` and `Delete`; `Domains` (`List`, `Assign`, `Unassign`). Responses come back as the API sends them (`{"tenant": {...}}`). See https://docs.groundmail.dev/tenants?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks
+
 ## Verify webhooks
 
 Every webhook request carries a `Groundmail-Signature` header. Check it against the raw request body, exactly as it arrived: decoding the JSON and encoding it again changes the bytes and the signature won't match. Read the body once with `io.ReadAll(r.Body)`, verify, then decode those same bytes:

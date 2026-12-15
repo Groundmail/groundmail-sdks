@@ -15,6 +15,8 @@ final class Client
     public readonly TemplatesResource $templates;
     public readonly SuppressionsResource $suppressions;
     public readonly MailboxesResource $mailboxes;
+    public readonly ContactsResource $contacts;
+    public readonly ListsResource $lists;
 
     /** @param callable(string, string, ?array<string, mixed>, array<string, string>): array<string, mixed>|null $transport */
     public function __construct(
@@ -30,6 +32,8 @@ final class Client
         $this->templates = new TemplatesResource($this->http);
         $this->suppressions = new SuppressionsResource($this->http);
         $this->mailboxes = new MailboxesResource($this->http);
+        $this->contacts = new ContactsResource($this->http);
+        $this->lists = new ListsResource($this->http);
     }
 
     /**

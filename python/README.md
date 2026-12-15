@@ -139,6 +139,32 @@ tx.mailboxes.delete_many([mailbox["id"], "old-bot@agents.groundmailbox.com"])
 
 `update`, `usage`, `forward`, `delete`, `set_owner` and `verify_owner` work too. No account yet? `create_instant_mailbox()` returns a mailbox and a key limited to it. See https://docs.groundmail.dev/mailboxes?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks
 
+## Send for your customers with tenants
+
+If your platform sends email for your own customers, give each one a tenant: its own domains, suppression list, stats, pause switch and daily limit (`groundmail` 0.17.0 and later). Every method takes your id for the customer (its `external_id`) or the tenant's id.
+
+```python
+tx.tenants.create(external_id="cust_8412", name="Acme Inc")
+tx.tenants.domains.assign("cust_8412", "mail.acme.com")
+
+tx.emails.send(
+    from_="billing@mail.acme.com",
+    to="jane@example.com",
+    subject="Your receipt",
+    html="<p>Thanks!</p>",
+    tenant="cust_8412",
+)
+
+stats = tx.tenants.stats("cust_8412", days=7)
+print(stats["stats"], stats["ramp"])
+
+tx.tenants.pause("cust_8412", reason="Customer asked us to stop")
+tx.tenants.resume("cust_8412")
+page = tx.tenants.list(status="active", limit=50)
+```
+
+`get`, `update`, `delete`, `domains.list` and `domains.unassign` work too. Responses come back as the API sends them (`{"tenant": {...}}`). See https://docs.groundmail.dev/tenants?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks
+
 ## Sync contacts to a list
 
 Add each person who signs up to your contacts and to a list, so your broadcasts reach them. In Django, a `post_save` handler on your user model does it:

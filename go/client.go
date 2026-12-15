@@ -16,7 +16,7 @@ import (
 const DefaultAPIBaseURL = "https://api.groundmail.dev"
 
 // Version is this SDK's release. Go tags follow the Python package's version.
-const Version = "0.16.0"
+const Version = "0.17.0"
 
 // userAgent tells our SDK from a plain HTTP call.
 var userAgent = "groundmail-go/" + Version + " go/" + strings.TrimPrefix(runtime.Version(), "go")
@@ -33,6 +33,7 @@ type Client struct {
 	Templates      TemplatesService
 	Suppressions   SuppressionsService
 	Mailboxes      MailboxesService
+	Tenants        TenantsService
 }
 
 func New(apiKey string) (*Client, error) {
@@ -62,6 +63,7 @@ func NewClient(apiKey, baseURL string, httpClient *http.Client) (*Client, error)
 		Messages: MailboxMessagesService{client: c},
 		Threads:  MailboxThreadsService{client: c},
 	}
+	c.Tenants = TenantsService{client: c, Domains: TenantDomainsService{client: c}}
 	return c, nil
 }
 
