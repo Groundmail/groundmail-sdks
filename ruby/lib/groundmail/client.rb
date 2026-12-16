@@ -2,7 +2,8 @@
 
 module Groundmail
   class Client
-    attr_reader :emails, :received_emails, :domains, :webhooks, :templates, :suppressions, :mailboxes
+    attr_reader :emails, :received_emails, :domains, :webhooks, :templates, :suppressions, :mailboxes,
+                :contacts, :lists
 
     def initialize(api_key, base_url: HttpClient::DEFAULT_API_BASE_URL, transport: nil)
       http = HttpClient.new(api_key, base_url: base_url, transport: transport)
@@ -13,6 +14,8 @@ module Groundmail
       @templates = TemplatesResource.new(http)
       @suppressions = SuppressionsResource.new(http)
       @mailboxes = MailboxesResource.new(http)
+      @contacts = ContactsResource.new(http)
+      @lists = ListsResource.new(http)
       @http = http
     end
 

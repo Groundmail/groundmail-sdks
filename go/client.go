@@ -16,7 +16,7 @@ import (
 const DefaultAPIBaseURL = "https://api.groundmail.dev"
 
 // Version is this SDK's release. Go tags follow the Python package's version.
-const Version = "0.17.0"
+const Version = "0.19.0"
 
 // userAgent tells our SDK from a plain HTTP call.
 var userAgent = "groundmail-go/" + Version + " go/" + strings.TrimPrefix(runtime.Version(), "go")
@@ -34,6 +34,8 @@ type Client struct {
 	Suppressions   SuppressionsService
 	Mailboxes      MailboxesService
 	Tenants        TenantsService
+	Contacts       ContactsService
+	Lists          ListsService
 }
 
 func New(apiKey string) (*Client, error) {
@@ -64,17 +66,36 @@ func NewClient(apiKey, baseURL string, httpClient *http.Client) (*Client, error)
 		Threads:  MailboxThreadsService{client: c},
 	}
 	c.Tenants = TenantsService{client: c, Domains: TenantDomainsService{client: c}}
+	c.Contacts = ContactsService{client: c, Imports: ContactImportsService{client: c}}
+	c.Lists = ListsService{client: c}
 	return c, nil
 }
 
 func (c *Client) Request(method, path string, body any, headers map[string]string) (map[string]any, error) {
-	var reader io.Reader
+	var payload []byte
 	if body != nil {
-		payload, err := json.Marshal(body)
-		if err != nil {
+		var err error
+		if payload, err = json.Marshal(body); err != nil {
 			return nil, err
 		}
-		reader = bytes.NewReader(payload)
+	}
+	return c.send(method, path, payload, body != nil, jsonContentType, headers)
+}
+
+// requestRaw is Request for a body that is already encoded, such as a CSV file: content is
+// sent as is with contentType. Auth, User-Agent, headers and error mapping are Request's.
+func (c *Client) requestRaw(method, path string, content []byte, contentType string, headers map[string]string) (map[string]any, error) {
+	return c.send(method, path, content, true, contentType, headers)
+}
+
+const jsonContentType = "application/json"
+
+// send does the HTTP for Request and requestRaw. hasBody is false for a request with no
+// body at all, which keeps GET and DELETE without one.
+func (c *Client) send(method, path string, content []byte, hasBody bool, contentType string, headers map[string]string) (map[string]any, error) {
+	var reader io.Reader
+	if hasBody {
+		reader = bytes.NewReader(content)
 	}
 
 	req, err := http.NewRequest(method, c.BaseURL+path, reader)
@@ -82,7 +103,7 @@ func (c *Client) Request(method, path string, body any, headers map[string]strin
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("User-Agent", userAgent)
 	for key, value := range headers {
 		req.Header.Set(key, value)
@@ -92,17 +113,9 @@ func (c *Client) Request(method, path string, body any, headers map[string]strin
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := readResponse(resp)
 	if err != nil {
 		return nil, err
-	}
-
-	if resp.StatusCode >= 400 {
-		var parsed map[string]any
-		_ = json.Unmarshal(raw, &parsed)
-		return nil, ErrorFromResponse(resp.StatusCode, parsed)
 	}
 
 	if len(raw) == 0 {

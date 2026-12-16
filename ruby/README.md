@@ -92,6 +92,53 @@ Everything in a received message was written by a stranger: pass `visible_text` 
 
 `tx.mailboxes` also has `list`, `get`, `update`, `pause`, `resume`, `usage`, `forward`, `delete`, `delete_many`, `set_owner` and `verify_owner`, and takes a mailbox's id, address or your `external_id`. `tx.mailboxes.messages` has `list` (search with `q:`), `get`, `update`, `send`, `reply` and `download_attachment`, which returns the file's exact bytes in `content` with its `content_type` and `filename`. `tx.mailboxes.threads` has `list`, `get` and `update`. With no account yet, `Groundmail.create_instant_mailbox` returns a mailbox and a key limited to it. See https://docs.groundmail.dev/mailboxes?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks
 
+## Sync contacts to a list
+
+Add each person who signs up to your contacts and to a list, so your broadcasts reach them. In Rails, enqueue a job once the user is saved, so signup never waits on the API:
+
+```ruby
+# app/models/user.rb
+class User < ApplicationRecord
+  after_create_commit { SyncContactJob.perform_later(id) }
+end
+
+# app/jobs/sync_contact_job.rb
+class SyncContactJob < ApplicationJob
+  def perform(user_id)
+    user = User.find(user_id)
+    tx = Groundmail::Client.new(ENV.fetch("GROUNDMAIL_API_KEY"))
+
+    tx.contacts.create(
+      email: user.email,
+      consent_source: "signup_form", # where they agreed to get email from you
+      first_name: user.first_name,
+      external_id: user.id.to_s,
+      attributes: { plan: "free" }
+    )
+    tx.lists.add_contacts("newsletter", emails: [user.email])
+  end
+end
+```
+
+`contacts.create` adds the contact, or updates the one with that address: fields you leave out keep their values, and `attributes` are merged. Name a list by its id or its `key`, which is made from its name: `tx.lists.create(name: "Newsletter")` gives `newsletter`.
+
+Bring in existing users up to 1,000 at a time, or upload a CSV file:
+
+```ruby
+result = tx.contacts.batch(
+  User.limit(1_000).map { |u| { email: u.email, first_name: u.first_name, external_id: u.id.to_s } },
+  consent_source: "signup_form"
+)
+puts result["created"], result["updated"], result["errors"] # rows left out, by index
+
+started = File.open("users.csv", "rb") do |csv|
+  tx.contacts.imports.create(csv, consent_source: "signup_form", list: "newsletter")
+end
+puts tx.contacts.imports.get(started["id"])["status"] # queued, running, then succeeded
+```
+
+`tx.contacts` also has `list` (filter by `email:`, `external_id:` or `list:`), `get`, `update` and `remove`; `tx.contacts.imports` has `list` and `cancel`; `tx.lists` has `list`, `get`, `update`, `remove`, `list_contacts` and `remove_contact`. See https://docs.groundmail.dev/contacts?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks
+
 ## Verify webhooks
 
 Every webhook request carries a `Groundmail-Signature` header. Check it against the raw request body, exactly as it arrived: parsing the JSON and serializing it again changes the bytes and the signature won't match. In Rails that's `request.raw_post`:
@@ -114,6 +161,28 @@ end
 ```
 
 It returns `false` (never raises) for a missing or malformed header, a wrong signature, or a timestamp more than 5 minutes from now; change that with `tolerance:` (seconds). `tx.webhooks.verify(secret:, payload:, header:)` does the same. To test your receiver, sign a body yourself with `Groundmail::Webhooks.build_header(secret:, payload:)`, and pass `now:` to pin the clock. See https://docs.groundmail.dev/webhooks?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks#signature-verification
+
+## Rotate a signing secret and resend deliveries
+
+If a signing secret leaks, replace it. The new secret is returned once, and the old one stops working at once, including for retries already queued:
+
+```ruby
+rotated = tx.webhooks.rotate_secret("wh_123")
+puts rotated["secret"] # store it where your receiver reads it
+```
+
+Every event sent to an endpoint is kept in its delivery log for 30 days. Find the ones that failed (for example while your receiver still had the old secret) and send them again:
+
+```ruby
+page = tx.webhooks.deliveries.list("wh_123", status: "failed", test: false)
+page["deliveries"].each do |delivery|
+  tx.webhooks.deliveries.resend("wh_123", delivery["id"])
+end
+
+detail = tx.webhooks.deliveries.get("wh_123", "del_456") # every attempt and your server's replies
+```
+
+`deliveries.list` also filters by `event:`, `email_id:` and `q:` (an email id or part of a recipient address), and pages with `limit:` and `cursor:` (`next_cursor` is `nil` on the last page). A resend is a new delivery, signed afresh; the original stays as it was. An unknown endpoint or delivery raises `Groundmail::Error` with `status` 404. Added in `groundmail` 0.15.0. See https://docs.groundmail.dev/webhooks?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks
 
 ## Rails Action Mailer
 

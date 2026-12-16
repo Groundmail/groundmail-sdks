@@ -198,9 +198,62 @@ class DomainsResource:
         return self._http.request("DELETE", f"/domains/{id_or_name}")
 
 
+class WebhookDeliveriesResource:
+    """The delivery log of one webhook endpoint: every event sent to it, kept 30 days."""
+
+    def __init__(self, http: HttpClient) -> None:
+        self._http = http
+
+    def list(
+        self,
+        webhook_id: str,
+        *,
+        status: str | None = None,
+        event: str | None = None,
+        email_id: str | None = None,
+        q: str | None = None,
+        test: bool | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """A page of deliveries, newest first (`deliveries`, `has_more`, `next_cursor`).
+
+        Filters combine with AND: `status` (e.g. `failed`), `event` (e.g. `email.bounced`),
+        `email_id`, `q` (an exact email id or part of a recipient address) and `test`
+        (`False` leaves out test events). Filters left as None are not sent.
+        """
+        params = {
+            "limit": limit,
+            "cursor": cursor,
+            "status": status,
+            "event": event,
+            "email_id": email_id or None,
+            "q": q or None,
+            "test": test,
+        }
+        return self._http.request("GET", f"{_webhook_path(webhook_id, 'deliveries')}{self._http.query(params)}")
+
+    def get(self, webhook_id: str, delivery_id: str) -> dict[str, Any]:
+        """One delivery (`delivery`) with every attempt, the payload sent and what your server replied."""
+        return self._http.request("GET", _webhook_path(webhook_id, "deliveries", delivery_id))
+
+    def resend(self, webhook_id: str, delivery_id: str) -> dict[str, Any]:
+        """Sends the same payload again as a new delivery, signed afresh; returns the new `delivery`.
+
+        The original delivery is unchanged.
+        """
+        return self._http.request("POST", _webhook_path(webhook_id, "deliveries", delivery_id, "resend"))
+
+
+def _webhook_path(webhook_id: str, *rest: str) -> str:
+    """`/webhooks/<id>/...`, each id encoded so `wh/1` stays one segment (`wh%2F1`)."""
+    return "/".join(["/webhooks", _path_segment(webhook_id), *(_path_segment(part) for part in rest)])
+
+
 class WebhooksResource:
     def __init__(self, http: HttpClient) -> None:
         self._http = http
+        self.deliveries = WebhookDeliveriesResource(http)
 
     def list(self, *, limit: int | None = None, cursor: str | None = None) -> dict[str, Any]:
         return self._http.request(
@@ -216,6 +269,15 @@ class WebhooksResource:
 
     def update(self, webhook_id: str, **params: Any) -> dict[str, Any]:
         return self._http.request("PATCH", f"/webhooks/{webhook_id}", body=params)
+
+    def rotate_secret(self, webhook_id: str) -> dict[str, Any]:
+        """Replaces the endpoint's signing secret; returns `webhook` and the new `secret`.
+
+        The new secret is returned only once. The old one stops working immediately,
+        including for retries already queued, so update your receiver right away and
+        resend any deliveries that failed in between. Each call makes another new secret.
+        """
+        return self._http.request("POST", _webhook_path(webhook_id, "secret"))
 
     def delete(self, webhook_id: str) -> dict[str, Any]:
         return self._http.request("DELETE", f"/webhooks/{webhook_id}")

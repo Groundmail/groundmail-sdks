@@ -6,6 +6,7 @@ require_relative "groundmail/http"
 require_relative "groundmail/webhooks"
 require_relative "groundmail/resources"
 require_relative "groundmail/mailboxes"
+require_relative "groundmail/contacts"
 require_relative "groundmail/client"
 
 module Groundmail

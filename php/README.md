@@ -198,6 +198,28 @@ Without a framework, read the body with `file_get_contents('php://input')` and t
 
 It returns `false` (never throws) for a missing or malformed header, a wrong signature, or a timestamp more than 5 minutes from now; change that with `tolerance:` (seconds). `$tx->webhooks->verify(...)` does the same. To test your receiver, sign a body yourself with `Webhooks::buildSignatureHeader($secret, $body)`, and pass `now:` to pin the clock. See https://docs.groundmail.dev/webhooks?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks#signature-verification
 
+## Rotate a signing secret and resend deliveries
+
+If a signing secret leaks, replace it. The new secret is returned once, and the old one stops working at once, including for retries already queued:
+
+```php
+$rotated = $tx->webhooks->rotateSecret('wh_123');
+echo $rotated['secret']; // store it where your receiver reads it
+```
+
+Every event sent to an endpoint is kept in its delivery log for 30 days. Find the ones that failed (for example while your receiver still had the old secret) and send them again:
+
+```php
+$page = $tx->webhooks->deliveries->list('wh_123', status: 'failed', test: false);
+foreach ($page['deliveries'] as $delivery) {
+    $tx->webhooks->deliveries->resend('wh_123', $delivery['id']);
+}
+
+$detail = $tx->webhooks->deliveries->get('wh_123', 'del_456'); // every attempt and your server's replies
+```
+
+`deliveries->list()` also filters by `event:`, `emailId:` and `q:` (an email id or part of a recipient address), and pages with `limit:` and `cursor:` (`next_cursor` is `null` on the last page). A resend is a new delivery, signed afresh; the original stays as it was. An unknown endpoint or delivery throws `GroundmailError` with `status` 404. Added in `groundmail/groundmail` 0.14.0. See https://docs.groundmail.dev/webhooks?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks
+
 Using a framework? There's a [Laravel package](https://github.com/Groundmail/groundmail-laravel) and a [Symfony Mailer transport](https://github.com/Groundmail/groundmail-symfony-mailer).
 
 ## Contributing

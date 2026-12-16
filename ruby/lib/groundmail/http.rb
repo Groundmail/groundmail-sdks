@@ -64,12 +64,18 @@ module Groundmail
       request_headers = build_headers(headers)
       return @transport.call(method, path, body, request_headers) if @transport
 
-      response = perform(method, path, body, request_headers, timeout)
-      parsed = response.body.to_s.empty? ? {} : JSON.parse(response.body)
+      json_response(perform(method, path, body && JSON.generate(body), request_headers, timeout))
+    end
 
-      raise Error.from_response(response.code.to_i, parsed) if response.code.to_i >= 400
+    # Sends data as the body, byte for byte, with the given Content-Type, and returns
+    # the parsed JSON response ({} when empty). For bodies that aren't plain JSON,
+    # such as a CSV file, or JSON already encoded a particular way. Auth, User-Agent
+    # and error mapping are the same as request. A transport is given data as the body.
+    def request_raw(method, path, data:, content_type:, headers: {}, timeout: nil)
+      request_headers = build_headers(headers.merge("Content-Type" => content_type))
+      return @transport.call(method, path, data, request_headers) if @transport
 
-      parsed
+      json_response(perform(method, path, data, request_headers, timeout))
     end
 
     # Sends a request and returns the body undecoded, as a Groundmail::RawResponse.
@@ -116,7 +122,8 @@ module Groundmail
       defaults.merge(headers)
     end
 
-    def perform(method, path, body, request_headers, timeout)
+    # payload is the body already encoded (a String), or nil for none.
+    def perform(method, path, payload, request_headers, timeout)
       uri = URI.parse("#{@base_url}#{path}")
       http = Net::HTTP.new(uri.host, uri.port)
       http.use_ssl = uri.scheme == "https"
@@ -125,9 +132,17 @@ module Groundmail
       request_class = Net::HTTP.const_get(method.capitalize)
       request = request_class.new(uri.request_uri)
       request_headers.each { |key, value| request[key] = value }
-      request.body = JSON.generate(body) if body
+      request.body = payload if payload
 
       http.request(request)
+    end
+
+    def json_response(response)
+      parsed = response.body.to_s.empty? ? {} : JSON.parse(response.body)
+
+      raise Error.from_response(response.code.to_i, parsed) if response.code.to_i >= 400
+
+      parsed
     end
 
     def raw_response(status, body, headers)

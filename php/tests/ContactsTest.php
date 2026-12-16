@@ -312,7 +312,7 @@ final class ContactsTest extends TestCase
 
         $headers = $this->sent[0]['headers'];
         self::assertSame('Bearer gm_test_key', $headers['Authorization']);
-        self::assertStringStartsWith('groundmail-php/0.13.0 ', $headers['User-Agent']);
+        self::assertStringStartsWith('groundmail-php/0.14.0 ', $headers['User-Agent']);
     }
 
     // ---------- Contract: every /contacts and /lists operation has a PHP method ----------

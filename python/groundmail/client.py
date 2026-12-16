@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from groundmail.broadcasts import BroadcastsResource
 from groundmail.contacts import ContactsResource, ListsResource
 from groundmail.errors import GroundmailError
 from groundmail.http import HttpClient, TokenProvider
@@ -45,6 +46,7 @@ class Groundmail:
         self.mailboxes = MailboxesResource(self._http)
         self.contacts = ContactsResource(self._http)
         self.lists = ListsResource(self._http)
+        self.broadcasts = BroadcastsResource(self._http)
         self.tenants = TenantsResource(self._http)
 
     def request(self, method: str, path: str, *, body: Any = None, headers: dict[str, str] | None = None) -> Any:

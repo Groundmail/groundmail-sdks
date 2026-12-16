@@ -301,8 +301,11 @@ final class DomainsResource
 
 final class WebhooksResource
 {
+    public readonly WebhookDeliveriesResource $deliveries;
+
     public function __construct(private readonly HttpClient $http)
     {
+        $this->deliveries = new WebhookDeliveriesResource($http);
     }
 
     /**
@@ -347,6 +350,19 @@ final class WebhooksResource
     /**
      * @return array<string, mixed>
      */
+    /**
+     * Replaces the endpoint's signing secret and returns `webhook` and the new `secret`.
+     * The new secret is returned only once. The old one stops working immediately,
+     * including for retries already queued, so update your receiver right away and
+     * resend any deliveries that failed in between. Each call makes another new secret.
+     *
+     * @return array<string, mixed>
+     */
+    public function rotateSecret(string $webhookId): array
+    {
+        return $this->http->request('POST', WebhookDeliveriesResource::path($webhookId, 'secret'));
+    }
+
     public function delete(string $webhookId): array
     {
         return $this->http->request('DELETE', '/webhooks/'.rawurlencode($webhookId));

@@ -7,7 +7,7 @@ namespace Groundmail;
 final class HttpClient
 {
     public const DEFAULT_API_BASE_URL = 'https://api.groundmail.dev';
-    public const VERSION = '0.13.0';
+    public const VERSION = '0.14.0';
 
     /** False only for the keyless client `unauthenticated()` builds: no Authorization header is sent. */
     private bool $sendsApiKey = true;

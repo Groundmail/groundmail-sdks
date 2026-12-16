@@ -188,9 +188,60 @@ module Groundmail
     end
   end
 
-  class WebhooksResource
+  # The delivery log of one webhook endpoint: every event sent to it, kept 30 days.
+  class WebhookDeliveriesResource
     def initialize(http)
       @http = http
+    end
+
+    # A page of deliveries, newest first ("deliveries", "has_more", "next_cursor").
+    # Filters combine with AND: status: (e.g. "failed"), event: (e.g. "email.bounced"),
+    # email_id:, q: (an exact email id or part of a recipient address) and test:
+    # (false leaves out test events). Filters left as nil are not sent.
+    def list(webhook_id, status: nil, event: nil, email_id: nil, q: nil, test: nil, limit: nil, cursor: nil)
+      params = {
+        "limit" => limit,
+        "cursor" => cursor,
+        "status" => status,
+        "event" => event,
+        "email_id" => blank_to_nil(email_id),
+        "q" => blank_to_nil(q),
+        "test" => test
+      }
+      @http.request("GET", "#{WebhooksResource.path(webhook_id, "deliveries")}#{@http.query(params)}")
+    end
+
+    # One delivery ("delivery") with every attempt, the payload sent and what your server replied.
+    def get(webhook_id, delivery_id)
+      @http.request("GET", WebhooksResource.path(webhook_id, "deliveries", delivery_id))
+    end
+
+    # Sends the same payload again as a new delivery, signed afresh, and returns the new
+    # "delivery". The original delivery is unchanged.
+    def resend(webhook_id, delivery_id)
+      @http.request("POST", WebhooksResource.path(webhook_id, "deliveries", delivery_id, "resend"))
+    end
+
+    private
+
+    def blank_to_nil(value)
+      value.nil? || value.to_s.empty? ? nil : value
+    end
+  end
+
+  class WebhooksResource
+    attr_reader :deliveries
+
+    # "/webhooks/<id>/...", each part percent-encoded so "wh/1" stays one segment ("wh%2F1").
+    # A space becomes %20, not the form-encoding "+", which a path would read as a literal plus.
+    def self.path(webhook_id, *rest)
+      parts = [webhook_id, *rest].map { |part| URI.encode_www_form_component(part.to_s).gsub("+", "%20") }
+      ["/webhooks", *parts].join("/")
+    end
+
+    def initialize(http)
+      @http = http
+      @deliveries = WebhookDeliveriesResource.new(http)
     end
 
     def list(limit: nil, cursor: nil)
@@ -207,6 +258,14 @@ module Groundmail
 
     def update(webhook_id, **params)
       @http.request("PATCH", "/webhooks/#{URI.encode_www_form_component(webhook_id)}", body: params)
+    end
+
+    # Replaces the endpoint's signing secret and returns "webhook" and the new "secret".
+    # The new secret is returned only once. The old one stops working immediately,
+    # including for retries already queued, so update your receiver right away and
+    # resend any deliveries that failed in between. Each call makes another new secret.
+    def rotate_secret(webhook_id)
+      @http.request("POST", WebhooksResource.path(webhook_id, "secret"))
     end
 
     def delete(webhook_id)

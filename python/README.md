@@ -99,6 +99,27 @@ def groundmail_webhook(request):
 
 It returns `False` (never raises) for a missing or malformed header, a wrong signature, or a timestamp more than 5 minutes from now; change that with `tolerance=` (seconds). `tx.webhooks.verify(...)` does the same. To test your receiver, sign a body yourself with `build_signature_header(secret, body)`, and pass `now=` to pin the clock. See https://docs.groundmail.dev/webhooks?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks#signature-verification
 
+## Rotate a signing secret and resend deliveries
+
+If a signing secret leaks, replace it. The new secret is returned once, and the old one stops working at once, including for retries already queued:
+
+```python
+rotated = tx.webhooks.rotate_secret("wh_123")
+print(rotated["secret"])  # store it where your receiver reads it
+```
+
+Every event sent to an endpoint is kept in its delivery log for 30 days. Find the ones that failed (for example while your receiver still had the old secret) and send them again:
+
+```python
+page = tx.webhooks.deliveries.list("wh_123", status="failed", test=False)
+for delivery in page["deliveries"]:
+    tx.webhooks.deliveries.resend("wh_123", delivery["id"])
+
+detail = tx.webhooks.deliveries.get("wh_123", "del_456")  # every attempt and your server's replies
+```
+
+`deliveries.list` also filters by `event`, `email_id` and `q` (an email id or part of a recipient address), and pages with `limit` and `cursor` (`next_cursor` is `None` on the last page). A resend is a new delivery, signed afresh; the original stays as it was. An unknown endpoint or delivery raises `GroundmailError` with `status` 404. Added in `groundmail` 0.18.0. See https://docs.groundmail.dev/webhooks?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks
+
 ## Give your agent a mailbox
 
 Create a real address in one call, wait for the email a step of your agent sets off, and reply in the thread:
@@ -212,6 +233,36 @@ print(tx.contacts.imports.get(started["id"])["status"])  # queued, running, then
 ```
 
 `tx.contacts` also has `list` (filter by `email`, `external_id` or `list`), `get`, `update` and `remove`; `tx.lists` has `list`, `get`, `update`, `remove`, `list_contacts` and `remove_contact`. See https://docs.groundmail.dev/contacts?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks
+
+## Send a broadcast
+
+Put your contacts on a list, write one email to it, check it, then send it now or later:
+
+```python
+from datetime import datetime, timezone
+
+tx.lists.create(name="Newsletter")  # key: newsletter
+tx.contacts.create(email="ada@example.com", consent_source="signup_form", first_name="Ada")
+tx.lists.add_contacts("newsletter", emails=["ada@example.com"])
+
+draft = tx.broadcasts.create(
+    name="December update",
+    lists=["newsletter"],
+    from_="Acme <news@mail.acme.dev>",  # sent as `from`
+    subject="What's new in December, {{contact.first_name}}",
+    html='<p>Hi {{contact.first_name}}, here is what shipped.</p><p><a href="{{unsubscribe_url}}">Unsubscribe</a></p>',
+)
+
+print(tx.broadcasts.audience(draft["id"]))  # who it would reach now; sends nothing
+tx.broadcasts.test(draft["id"], "you@acme.dev")  # up to 5 addresses, subject starts with [Test]
+
+sent = tx.broadcasts.send(draft["id"])  # or scheduled_at=datetime(2026, 12, 20, 9, tzinfo=timezone.utc)
+print(sent["status"])  # sending, scheduled or awaiting_approval
+```
+
+Only `name` is needed to save a draft; the rest is checked when you send it. `scheduled_at` can be up to 30 days ahead, as a `datetime` (one without a timezone is read as UTC) or an ISO 8601 string. A broadcast that would reach more than 5,000 people a day waits for a review (`awaiting_approval`) before it sends. `update` changes a draft and raises `GroundmailError` with status 409 once it has been sent or scheduled.
+
+`tx.broadcasts` also has `list`, `get`, `remove`, `preview` (rendered for one contact, sends nothing), `pause`, `resume` (one paused for complaints can't be resumed), `cancel` and `recipients` (filter by `status`). See https://docs.groundmail.dev/broadcasts?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks
 
 ## Azure managed identity (no API key)
 

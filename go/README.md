@@ -147,6 +147,51 @@ page, err := client.Tenants.List(groundmail.TenantListOptions{Status: "active"})
 
 Send for a tenant with `"tenant": "cust_8412"` in `client.Emails.Send`. Also on `client.Tenants`: `Get`, `Update` and `Delete`; `Domains` (`List`, `Assign`, `Unassign`). Responses come back as the API sends them (`{"tenant": {...}}`). See https://docs.groundmail.dev/tenants?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks
 
+## Sync contacts to a list
+
+Add each person who signs up to your contacts and to a list, so your broadcasts reach them (v0.19.0 and later). For example, from a PocketBase `OnRecordAfterCreateSuccess` hook on your users collection:
+
+```go
+_, err := client.Contacts.Create(user.Email(), "signup_form", map[string]any{ // where they agreed to get email from you
+	"first_name":  user.GetString("name"),
+	"external_id": user.Id,
+	"attributes":  map[string]any{"plan": "free"},
+})
+if err != nil {
+	log.Print(err)
+}
+_, err = client.Lists.AddContacts("newsletter", groundmail.ListMembers{Emails: []string{user.Email()}})
+```
+
+`Contacts.Create` adds the contact, or updates the one with that address: fields you leave out keep their values, and `attributes` are merged. Name a list by its id or its `key`, which is made from its name: `client.Lists.Create("Newsletter", nil)` gives `newsletter`. To keep signup from waiting on these calls, run them in a goroutine or a job queue.
+
+Bring in existing users up to 1,000 at a time, or upload a CSV file:
+
+```go
+rows := []map[string]any{}
+for _, u := range users {
+	rows = append(rows, map[string]any{"email": u.Email, "first_name": u.FirstName, "external_id": u.ID})
+}
+result, err := client.Contacts.Batch(rows, map[string]any{"consent_source": "signup_form"})
+if err != nil {
+	log.Fatal(err)
+}
+fmt.Println(result["created"], result["updated"], result["errors"]) // rows left out, by index
+
+csv, err := os.ReadFile("users.csv")
+if err != nil {
+	log.Fatal(err)
+}
+started, err := client.Contacts.Imports.Create(csv, groundmail.ContactImportOptions{ConsentSource: "signup_form", List: "newsletter"})
+if err != nil {
+	log.Fatal(err)
+}
+progress, err := client.Contacts.Imports.Get(started["id"].(string))
+fmt.Println(progress["status"]) // queued, running, then succeeded
+```
+
+`client.Contacts` also has `List` (filter with `ContactListOptions` by `Email`, `ExternalID` or `List`), `Get`, `Update` and `Remove`; `client.Contacts.Imports` has `List` and `Cancel`; `client.Lists` has `List`, `Get`, `Update`, `Remove`, `ListContacts` and `RemoveContact`. `Create`, `Get` and `Update` return the contact, list or import itself. See https://docs.groundmail.dev/contacts?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks
+
 ## Verify webhooks
 
 Every webhook request carries a `Groundmail-Signature` header. Check it against the raw request body, exactly as it arrived: decoding the JSON and encoding it again changes the bytes and the signature won't match. Read the body once with `io.ReadAll(r.Body)`, verify, then decode those same bytes:
@@ -174,5 +219,37 @@ http.HandleFunc("/webhooks/groundmail", func(w http.ResponseWriter, r *http.Requ
 ```
 
 It returns `false` for a missing or malformed header, a wrong signature, or a timestamp further than the tolerance (5 minutes by default; zero also means 5 minutes) from now. `client.Webhooks.Verify(...)` does the same. To test your receiver, sign a body yourself with `groundmail.BuildWebhookSignatureHeader(secret, body, time.Now().Unix())`, and use `VerifyWebhookSignatureAt(..., now)` to pin the clock. See https://docs.groundmail.dev/webhooks?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks#signature-verification
+
+## Rotate a signing secret and resend deliveries
+
+If a signing secret leaks, replace it (v0.18.0 and later). The new secret is returned once, and the old one stops working at once, including for retries already queued:
+
+```go
+rotated, err := client.Webhooks.RotateSecret("wh_123")
+if err != nil {
+	log.Fatal(err)
+}
+secret := rotated["secret"].(string) // store it where your receiver reads it
+```
+
+Every event sent to an endpoint is kept in its delivery log for 30 days. Find the ones that failed (for example while your receiver still had the old secret) and send them again:
+
+```go
+notTest := false
+page, err := client.Webhooks.ListDeliveries("wh_123", &groundmail.ListWebhookDeliveriesOptions{Status: "failed", Test: &notTest})
+if err != nil {
+	log.Fatal(err)
+}
+for _, d := range page["deliveries"].([]any) {
+	id := d.(map[string]any)["id"].(string)
+	if _, err := client.Webhooks.ResendDelivery("wh_123", id); err != nil {
+		log.Print(err)
+	}
+}
+
+detail, err := client.Webhooks.GetDelivery("wh_123", "del_456") // every attempt and your server's replies
+```
+
+`ListWebhookDeliveriesOptions` also filters by `Event`, `EmailID` and `Q` (an email id or part of a recipient address), and pages with `Limit` and `Cursor` (`next_cursor` is `nil` on the last page); pass `nil` for no filters. A resend is a new delivery, signed afresh; the original stays as it was. An unknown endpoint or delivery returns a `*groundmail.Error` with `Status` 404.
 
 Docs: https://docs.groundmail.dev/sdks/go?utm_source=github&utm_medium=readme&utm_campaign=groundmail-sdks

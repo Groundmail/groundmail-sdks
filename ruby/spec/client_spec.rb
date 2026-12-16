@@ -5,6 +5,8 @@ require "groundmail"
 # CI runs this file alone, so it loads the other SDK specs that need no extra gems.
 require_relative "webhooks_spec"
 require_relative "mailboxes_spec"
+require_relative "contacts_spec"
+require_relative "webhook_deliveries_spec"
 
 class ClientTest < Minitest::Test
   def test_sends_its_user_agent
